@@ -4,3 +4,7 @@ export * from './physics/pacejka.js';
 export * from './physics/drivetrain.js';
 export * from './physics/vehicle.js';
 export * from './karts/configs.js';
+export * from './net/protocol.js';
+export * from './net/prediction.js';
+export * from './net/interpolation.js';
+export * from './net/netem.js';

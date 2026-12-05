@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5] - Phase 1.5: Networked Flat-Plane Slice & Mobile Controls
+### Added
+- `/packages/shared/src/net/`: Quantized binary-safe protocol (`protocol.ts`), `PredictionEngine` with 128-frame ring buffer, `setKartState()` rewind + replay, `14 Hz` exponential visual smoothing (`2.5 m/s` velocity cap, `0.75 m` hard snap), `RemoteKartInterpolator` (100 ms buffer + 150 ms capped extrapolation), and `NetemQueue`.
+- `/apps/server`: Authoritative 60 Hz (`2 × 120 Hz` substeps) Node.js `ws` server with 25 Hz quantized snapshot broadcast, 3-input redundancy, per-player `inputQueue` alignment, and simulated netem (`150 ms RTT + 2% loss`).
+- `/apps/client`: Live `GameNetClient`, remote kart interpolation rendering, responsive icon-driven HUD (`Icons.tsx`), and multi-touch mobile controls (`TouchControls.tsx`).
+- `/packages/shared/tests/network_prediction.test.ts`: Automated 2-client prediction/collision/netem integration tests passing (`< 0.15 m` steady-state error).
+
 ## [0.1.0] - Phase 1: Physics Prototype & Proving Ground
 ### Added
 - Monorepo setup (`npm workspaces`, strict TypeScript, ESLint, Vitest).

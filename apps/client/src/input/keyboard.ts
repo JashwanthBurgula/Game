@@ -1,4 +1,5 @@
 import { clamp, moveTowards, type KartInput } from '@apex/shared';
+import type { TouchInputState } from '../ui/TouchControls.js';
 
 export interface InputActions {
   toggleTelemetry: boolean;
@@ -61,14 +62,18 @@ export class InputController {
     return out;
   }
 
-  public sample(dt: number, speedMps: number): KartInput {
-    const keyThrottle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
-    const keyBrake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
-    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
-    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+  public sample(dt: number, speedMps: number, touch?: TouchInputState): KartInput {
+    const keyThrottle =
+      this.keys.has('KeyW') || this.keys.has('ArrowUp') || (touch?.throttle ?? 0) > 0.5 ? 1 : 0;
+    const keyBrake =
+      this.keys.has('KeyS') || this.keys.has('ArrowDown') || (touch?.brake ?? 0) > 0.5 ? 1 : 0;
+    const left =
+      this.keys.has('KeyA') || this.keys.has('ArrowLeft') || (touch?.steer ?? 0) < -0.2 ? 1 : 0;
+    const right =
+      this.keys.has('KeyD') || this.keys.has('ArrowRight') || (touch?.steer ?? 0) > 0.2 ? 1 : 0;
     const rawSteer = right - left;
 
-    // Smooth analog ramping for keyboard so throttle/brake/steer feel natural
+    // Smooth analog ramping for keyboard/touch so throttle/brake/steer feel natural
     this.throttle = moveTowards(this.throttle, keyThrottle, (keyThrottle > this.throttle ? 6.5 : 10) * dt);
     this.brake = moveTowards(this.brake, keyBrake, (keyBrake > this.brake ? 7.5 : 12) * dt);
 
@@ -81,8 +86,16 @@ export class InputController {
     let outThrottle = this.throttle;
     let outBrake = this.brake;
     let outSteer = this.steer;
-    let shiftUp = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyE');
-    let shiftDown = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyQ');
+    let shiftUp =
+      this.keys.has('ShiftLeft') ||
+      this.keys.has('ShiftRight') ||
+      this.keys.has('KeyE') ||
+      Boolean(touch?.shiftUp);
+    let shiftDown =
+      this.keys.has('ControlLeft') ||
+      this.keys.has('ControlRight') ||
+      this.keys.has('KeyQ') ||
+      Boolean(touch?.shiftDown);
 
     // Merge connected Gamepad / Steering wheel if active
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];

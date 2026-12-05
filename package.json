@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "dev:client": "npm run dev --workspace=@apex/client",
-    "build": "npm run build --workspace=@apex/shared && npm run build --workspace=@apex/client",
+    "dev:server": "npm run dev --workspace=@apex/server",
+    "build": "npm run build --workspace=@apex/shared && npm run build --workspace=@apex/server && npm run build --workspace=@apex/client",
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint packages apps",

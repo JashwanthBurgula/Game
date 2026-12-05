@@ -2,6 +2,7 @@
   "files": [],
   "references": [
     { "path": "packages/shared" },
-    { "path": "apps/client" }
+    { "path": "apps/client" },
+    { "path": "apps/server" }
   ]
 }
