@@ -1,0 +1,25 @@
+{
+  "name": "apex-kart-sim",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:client": "npm run dev --workspace=@apex/client",
+    "build": "npm run build --workspace=@apex/shared && npm run build --workspace=@apex/client",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint packages apps",
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.24.0",
+    "eslint": "^9.24.0",
+    "typescript": "^5.8.2",
+    "typescript-eslint": "^8.29.0",
+    "vitest": "^3.1.1"
+  }
+}

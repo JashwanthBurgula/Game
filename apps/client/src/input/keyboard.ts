@@ -1,0 +1,110 @@
+import { clamp, moveTowards, type KartInput } from '@apex/shared';
+
+export interface InputActions {
+  toggleTelemetry: boolean;
+  resetKart: boolean;
+  cycleCamera: boolean;
+}
+
+export class InputController {
+  private readonly keys = new Set<string>();
+  private throttle = 0;
+  private brake = 0;
+  private steer = 0;
+  private pendingActions: InputActions = {
+    toggleTelemetry: false,
+    resetKart: false,
+    cycleCamera: false,
+  };
+
+  private readonly onKeyDown = (e: KeyboardEvent) => {
+    if (e.repeat) {
+      this.keys.add(e.code);
+      return;
+    }
+    this.keys.add(e.code);
+    if (e.code === 'F3') {
+      e.preventDefault();
+      this.pendingActions.toggleTelemetry = true;
+    } else if (e.code === 'KeyR') {
+      this.pendingActions.resetKart = true;
+    } else if (e.code === 'KeyV') {
+      this.pendingActions.cycleCamera = true;
+    }
+  };
+
+  private readonly onKeyUp = (e: KeyboardEvent) => {
+    this.keys.delete(e.code);
+  };
+
+  private readonly onBlur = () => {
+    this.keys.clear();
+  };
+
+  public attach(): void {
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onBlur);
+  }
+
+  public detach(): void {
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+  }
+
+  public consumeActions(): InputActions {
+    const out = { ...this.pendingActions };
+    this.pendingActions.toggleTelemetry = false;
+    this.pendingActions.resetKart = false;
+    this.pendingActions.cycleCamera = false;
+    return out;
+  }
+
+  public sample(dt: number, speedMps: number): KartInput {
+    const keyThrottle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
+    const keyBrake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
+    const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
+    const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
+    const rawSteer = right - left;
+
+    // Smooth analog ramping for keyboard so throttle/brake/steer feel natural
+    this.throttle = moveTowards(this.throttle, keyThrottle, (keyThrottle > this.throttle ? 6.5 : 10) * dt);
+    this.brake = moveTowards(this.brake, keyBrake, (keyBrake > this.brake ? 7.5 : 12) * dt);
+
+    const speedTaper = clamp(1.0 - speedMps / 45, 0.55, 1.0);
+    const steerInRate = 6.2 * speedTaper;
+    const steerOutRate = 10.5;
+    const rate = Math.abs(rawSteer) > Math.abs(this.steer) ? steerInRate : steerOutRate;
+    this.steer = moveTowards(this.steer, rawSteer, rate * dt);
+
+    let outThrottle = this.throttle;
+    let outBrake = this.brake;
+    let outSteer = this.steer;
+    let shiftUp = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('KeyE');
+    let shiftDown = this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyQ');
+
+    // Merge connected Gamepad / Steering wheel if active
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      if (!pad) continue;
+      const ax0 = Math.abs(pad.axes[0] ?? 0) > 0.04 ? (pad.axes[0] ?? 0) : 0;
+      if (Math.abs(ax0) > Math.abs(outSteer)) outSteer = clamp(ax0, -1, 1);
+      const rt = pad.buttons[7]?.value ?? 0;
+      const lt = pad.buttons[6]?.value ?? 0;
+      if (rt > outThrottle) outThrottle = rt;
+      if (lt > outBrake) outBrake = lt;
+      if (pad.buttons[5]?.pressed) shiftUp = true;
+      if (pad.buttons[4]?.pressed) shiftDown = true;
+      break;
+    }
+
+    return {
+      throttle: clamp(outThrottle, 0, 1),
+      brake: clamp(outBrake, 0, 1),
+      steer: clamp(outSteer, -1, 1),
+      shiftUp,
+      shiftDown,
+    };
+  }
+}
