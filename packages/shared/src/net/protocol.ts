@@ -52,6 +52,7 @@ export interface ClientJoinMsg {
   protocolVersion: number;
   physicsVersion: string;
   roomId?: string;
+  trackId?: 'sunrise-circuit' | 'proving-ground';
   name: string;
   kartId: KartClassId;
   netemRttMs?: number;
@@ -89,6 +90,7 @@ export interface ServerWelcomeMsg {
   physicsVersion: string;
   playerId: string;
   roomId: string;
+  trackId: 'sunrise-circuit' | 'proving-ground';
   serverTick: number;
   kartId: KartClassId;
   spawnPos: Vec3;

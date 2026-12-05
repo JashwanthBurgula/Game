@@ -62,6 +62,28 @@ export class InputController {
     return out;
   }
 
+  public isLookingBack(): boolean {
+    if (this.keys.has('KeyC')) return true;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      if (pad?.buttons[3]?.pressed) return true;
+    }
+    return false;
+  }
+
+  public getLookYawRad(): number {
+    let look = 0;
+    if (this.keys.has('KeyZ')) look += 0.85;
+    if (this.keys.has('KeyX')) look -= 0.85;
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      const rx = pad?.axes[2] ?? 0;
+      if (Math.abs(rx) > 0.12) look -= rx * 1.1;
+      break;
+    }
+    return clamp(look, -1.15, 1.15);
+  }
+
   public sample(dt: number, speedMps: number, touch?: TouchInputState): KartInput {
     const keyThrottle =
       this.keys.has('KeyW') || this.keys.has('ArrowUp') || (touch?.throttle ?? 0) > 0.5 ? 1 : 0;

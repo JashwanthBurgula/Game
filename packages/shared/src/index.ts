@@ -8,3 +8,8 @@ export * from './net/protocol.js';
 export * from './net/prediction.js';
 export * from './net/interpolation.js';
 export * from './net/netem.js';
+export * from './tracks/types.js';
+export * from './tracks/spline.js';
+export * from './tracks/sunriseCircuit.js';
+export * from './race/timing.js';
+export * from './race/ghost.js';

@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.0] - Phases 2 & 3: First-Person Cockpit, Graphics Upgrade, Audio v1, Mobile UI & Sunrise Circuit
+### Added
+- **Upgraded Graphics & Cockpit**: Sculpted beveled kart bodywork, carbon-fiber weave, clearcoat PBR paint, procedural sky PMREM environment reflections (`envMap.ts`), articulated forearms/gloves, MyChron-style digital steering-wheel LCD dash (`kartMesh.ts`), helmet visor vignette & G-force/kerb head physics + motion comfort mode (`HelmetVisor.tsx`), look-back (`C`) & free-look (`Z`/`X`/right-stick), and pooled instanced tire-smoke/gravel/grass particle system (`particles.ts`).
+- **Procedural Web Audio v1** (`kartAudio.ts`): RPM & throttle-driven engine synth (4-stroke, 2-stroke, sequential whine, EV motor), slip-scaled tire squeal, kerb/gravel rumble, and speed wind rush with mute toggle.
+- **Mobile-Friendly HUD & Icons** (`CockpitHud.tsx`, `Icons.tsx`, `Minimap.tsx`, `TouchControls.tsx`): Responsive icon-driven bar, live SVG track minimap, 3-sector lap timer with live delta, collapsible F3 telemetry, and multi-touch mobile controls verified at `844x390` landscape.
+- **Track 1 — Sunrise Circuit**: Closed Catmull-Rom spline compiler (`spline.ts`), shared Rapier trimesh + barrier walls, `sunriseCircuit.ts` (~900 m GP loop), grandstands, start/finish gantry, 3D FIA kerbs, tire walls, pine trees, toggleable Racing Line Coach (`trackScene.ts`), 3-sector `RaceLapTimer` (`timing.ts`), and 20 Hz sampled-state `GhostRecorder`/`GhostPlayer` (`ghost.ts`) tagged with `physicsVersion`.
+- `/packages/shared/tests/track_timing.test.ts`: Automated tests for Sunrise Circuit trimesh, 3-sector lap timing, and 20 Hz ghost interpolation.
+
 ## [0.1.5] - Phase 1.5: Networked Flat-Plane Slice & Mobile Controls
 ### Added
 - `/packages/shared/src/net/`: Quantized binary-safe protocol (`protocol.ts`), `PredictionEngine` with 128-frame ring buffer, `setKartState()` rewind + replay, `14 Hz` exponential visual smoothing (`2.5 m/s` velocity cap, `0.75 m` hard snap), `RemoteKartInterpolator` (100 ms buffer + 150 ms capped extrapolation), and `NetemQueue`.

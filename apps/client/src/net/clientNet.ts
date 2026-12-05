@@ -42,6 +42,7 @@ export class GameNetClient {
   public connect(opts: {
     url: string;
     roomId: string;
+    trackId: 'sunrise-circuit' | 'proving-ground';
     name: string;
     kartId: KartClassId;
     netemRttMs?: number;
@@ -62,6 +63,7 @@ export class GameNetClient {
         protocolVersion: PROTOCOL_VERSION,
         physicsVersion: PHYSICS_VERSION,
         roomId: opts.roomId,
+        trackId: opts.trackId,
         name: opts.name,
         kartId: opts.kartId,
         netemRttMs: opts.netemRttMs ?? 0,

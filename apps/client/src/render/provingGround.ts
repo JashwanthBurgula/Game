@@ -30,12 +30,15 @@ export function provingGroundSurfaceQuery(x: number, _y: number, z: number): Sur
 }
 
 export interface ProvingGroundScene {
+  group: THREE.Group;
   sunLight: THREE.DirectionalLight;
   updateSunTarget(x: number, z: number): void;
 }
 
 export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   const tex = createProvingTextures();
+  const group = new THREE.Group();
+  scene.add(group);
 
   // Sky & Fog
   scene.background = new THREE.Color('#8ec5fc');
@@ -69,11 +72,11 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
       }
     `,
   });
-  scene.add(new THREE.Mesh(skyGeo, skyMat));
+  group.add(new THREE.Mesh(skyGeo, skyMat));
 
   // Lighting
   const hemi = new THREE.HemisphereLight('#e0f2fe', '#334155', 0.85);
-  scene.add(hemi);
+  group.add(hemi);
 
   const sunLight = new THREE.DirectionalLight('#fffbeb', 2.4);
   sunLight.position.set(45, 70, 35);
@@ -86,8 +89,8 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   sunLight.shadow.camera.top = 45;
   sunLight.shadow.camera.bottom = -45;
   sunLight.shadow.bias = -0.0005;
-  scene.add(sunLight);
-  scene.add(sunLight.target);
+  group.add(sunLight);
+  group.add(sunLight.target);
 
   // Main Asphalt Proving Pad (800 x 800 m)
   const asphaltGeo = new THREE.PlaneGeometry(800, 800);
@@ -101,7 +104,7 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   });
   const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
   asphaltMesh.receiveShadow = true;
-  scene.add(asphaltMesh);
+  group.add(asphaltMesh);
 
   // Helper to place surface test strips
   const addStrip = (
@@ -119,7 +122,7 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
     const mesh = new THREE.Mesh(geo, mat);
     mesh.position.set((x1 + x2) * 0.5, y, (z1 + z2) * 0.5);
     mesh.receiveShadow = true;
-    scene.add(mesh);
+    group.add(mesh);
   };
 
   // Wet Asphalt Strip
@@ -190,7 +193,7 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
     dashInst.setMatrixAt(i, dummy.matrix);
   }
   dashInst.receiveShadow = true;
-  scene.add(dashInst);
+  group.add(dashInst);
 
   // Braking distance tick bars & marker pylons every 25 m down the straight
   const pylonGeo = new THREE.CylinderGeometry(0.14, 0.2, 0.85, 12);
@@ -200,13 +203,13 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
     bar.rotation.x = -Math.PI * 0.5;
     bar.position.set(0, 0.007, z);
     bar.receiveShadow = true;
-    scene.add(bar);
+    group.add(bar);
 
     for (const px of [-6.2, 6.2]) {
       const pylon = new THREE.Mesh(pylonGeo, pylonMat);
       pylon.position.set(px, 0.425, z);
       pylon.castShadow = true;
-      scene.add(pylon);
+      group.add(pylon);
     }
   }
 
@@ -216,13 +219,13 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   const ring = new THREE.Mesh(ringGeo, lineMat);
   ring.position.set(65, 0.006, -65);
   ring.receiveShadow = true;
-  scene.add(ring);
+  group.add(ring);
 
   const innerRingGeo = new THREE.RingGeometry(14.8, 15.1, 64);
   innerRingGeo.rotateX(-Math.PI * 0.5);
   const innerRing = new THREE.Mesh(innerRingGeo, amberMat);
   innerRing.position.set(65, 0.006, -65);
-  scene.add(innerRing);
+  group.add(innerRing);
 
   // Skidpad center pylon
   const centerCone = new THREE.Mesh(
@@ -231,7 +234,7 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   );
   centerCone.position.set(65, 0.7, -65);
   centerCone.castShadow = true;
-  scene.add(centerCone);
+  group.add(centerCone);
 
   // Instanced tire-barrier markers around the proving pad edge for horizon & motion parallax
   const tireWallGeo = new THREE.CylinderGeometry(0.35, 0.35, 0.65, 14);
@@ -257,10 +260,11 @@ export function buildProvingGround(scene: THREE.Scene): ProvingGroundScene {
   }
   redTires.castShadow = true;
   whiteTires.castShadow = true;
-  scene.add(redTires);
-  scene.add(whiteTires);
+  group.add(redTires);
+  group.add(whiteTires);
 
   return {
+    group,
     sunLight,
     updateSunTarget(x: number, z: number) {
       sunLight.position.set(x + 40, 65, z + 30);

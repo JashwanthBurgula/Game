@@ -7,6 +7,7 @@ import {
   PHYSICS_VERSION,
   PROTOCOL_VERSION,
   SNAPSHOT_RATE_HZ,
+  SUNRISE_CIRCUIT,
   initPhysics,
   packKartState,
   sanitizeKartInput,
@@ -38,8 +39,11 @@ interface PlayerConn {
   netemLossProb: number;
 }
 
+type ServerTrackId = 'sunrise-circuit' | 'proving-ground';
+
 interface Room {
   id: string;
+  trackId: ServerTrackId;
   world: KartWorld;
   players: Map<string, PlayerConn>;
   serverTick: number;
@@ -48,6 +52,7 @@ interface Room {
 }
 
 const rooms = new Map<string, Room>();
+const sunriseTrimesh = SUNRISE_CIRCUIT.buildCollisionTrimesh();
 let nextPlayerNum = 1;
 
 function generateRoomId(): string {
@@ -58,14 +63,24 @@ function generateRoomId(): string {
   return code;
 }
 
-function getOrCreateRoom(requestedId?: string): Room {
+function getOrCreateRoom(requestedId?: string, requestedTrack?: ServerTrackId): Room {
   const id = (requestedId && requestedId.trim().toUpperCase()) || generateRoomId();
   let room = rooms.get(id);
   if (!room) {
-    const world = new KartWorld();
-    world.addStaticBox({ x: 500, y: 0.5, z: 500 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
+    const trackId: ServerTrackId =
+      requestedTrack ?? (id.startsWith('FLAT') ? 'proving-ground' : 'sunrise-circuit');
+    const world =
+      trackId === 'sunrise-circuit'
+        ? new KartWorld((x, _y, z) => SUNRISE_CIRCUIT.projectPoint(x, z).surface)
+        : new KartWorld();
+    if (trackId === 'sunrise-circuit') {
+      world.addStaticTrimesh(sunriseTrimesh.vertices, sunriseTrimesh.indices, 'asphalt', 0.25, 0.35);
+    } else {
+      world.addStaticBox({ x: 500, y: 0.5, z: 500 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
+    }
     room = {
       id,
+      trackId,
       world,
       players: new Map(),
       serverTick: 0,
@@ -166,7 +181,7 @@ async function main(): Promise<void> {
           return;
         }
 
-        const room = getOrCreateRoom(msg.roomId);
+        const room = getOrCreateRoom(msg.roomId, msg.trackId);
         if (room.players.size >= 4) {
           sendImmediate(ws, {
             type: 'error',
@@ -181,15 +196,24 @@ async function main(): Promise<void> {
         const cfg = KART_CONFIGS[kartId];
         const playerId = `p${nextPlayerNum++}`;
         const slot = room.slotCounter++;
-        const spawnX = ((slot % 2) === 0 ? -2.2 : 2.2) + Math.floor(slot / 2) * 0.5;
-        const spawnZ = 10 + Math.floor(slot / 2) * 3.2;
-        const spawnPos = { x: spawnX, y: cfg.cogHeightM, z: spawnZ };
+
+        let spawnPos = { x: 0, y: cfg.cogHeightM, z: 10 };
+        let spawnYawRad = 0;
+        if (room.trackId === 'sunrise-circuit') {
+          const grid = SUNRISE_CIRCUIT.getGridPose(slot);
+          spawnPos = { x: grid.pos.x, y: grid.pos.y + cfg.cogHeightM + 0.02, z: grid.pos.z };
+          spawnYawRad = grid.yawRad;
+        } else {
+          const spawnX = ((slot % 2) === 0 ? -2.2 : 2.2) + Math.floor(slot / 2) * 0.5;
+          const spawnZ = 10 + Math.floor(slot / 2) * 3.2;
+          spawnPos = { x: spawnX, y: cfg.cogHeightM, z: spawnZ };
+        }
 
         room.world.addKart({
           id: playerId,
           kartId,
           pos: spawnPos,
-          yawRad: 0,
+          yawRad: spawnYawRad,
         });
 
         const netemRttMs = Math.max(0, Number(msg.netemRttMs ?? process.env.NETEM_RTT_MS ?? 0));
@@ -217,10 +241,11 @@ async function main(): Promise<void> {
           physicsVersion: PHYSICS_VERSION,
           playerId,
           roomId: room.id,
+          trackId: room.trackId,
           serverTick: room.serverTick,
           kartId,
           spawnPos,
-          spawnYawRad: 0,
+          spawnYawRad,
         });
         return;
       }
