@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  AiKartDriver,
   FIXED_DT,
   GhostPlayer,
   GhostRecorder,
@@ -9,6 +10,7 @@ import {
   RaceLapTimer,
   SUNRISE_CIRCUIT,
   initPhysics,
+  type KartInput,
 } from '../src/index.js';
 
 describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost', () => {
@@ -108,5 +110,53 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
       midpoint.pos.z - exactSample.pos.z
     );
     expect(err).toBeLessThan(0.05);
+  });
+
+  it('4. 3 AI karts race cleanly through Turn 1 & switchbacks on Sunrise Circuit', () => {
+    const kw = new KartWorld((x, _y, z) => SUNRISE_CIRCUIT.projectPoint(x, z).surface);
+    const mesh = SUNRISE_CIRCUIT.buildCollisionTrimesh();
+    kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.25, 0.35);
+
+    const cfg = KART_CONFIGS['pro-shifter-kz'];
+    const bots = [
+      { id: 'ai1', ai: new AiKartDriver('hard', 0) },
+      { id: 'ai2', ai: new AiKartDriver('medium', 1) },
+      { id: 'ai3', ai: new AiKartDriver('pro', 2) },
+    ];
+
+    bots.forEach((b, idx) => {
+      const g = SUNRISE_CIRCUIT.getGridPose(idx);
+      kw.addKart({
+        id: b.id,
+        kartId: 'pro-shifter-kz',
+        pos: { x: g.pos.x, y: g.pos.y + cfg.cogHeightM + 0.02, z: g.pos.z },
+        yawRad: g.yawRad,
+      });
+    });
+
+    // Step 18 seconds @ 120 Hz
+    for (let step = 0; step < 2160; step++) {
+      const perceptions = bots.map((b) => ({
+        id: b.id,
+        pos: kw.getKartPose(b.id)!.pos,
+        rot: kw.getKartPose(b.id)!.rot,
+        telemetry: kw.getKartTelemetry(b.id)!,
+        kartId: 'pro-shifter-kz' as const,
+      }));
+      const inputs: Record<string, KartInput> = {};
+      for (let i = 0; i < bots.length; i++) {
+        inputs[bots[i]!.id] = bots[i]!.ai.computeInput(perceptions[i]!, perceptions, SUNRISE_CIRCUIT);
+      }
+      kw.step(inputs, FIXED_DT);
+    }
+
+    for (const b of bots) {
+      const pose = kw.getKartPose(b.id)!;
+      const proj = SUNRISE_CIRCUIT.projectPoint(pose.pos.x, pose.pos.z);
+      expect(kw.getKartTelemetry(b.id)!.speedKmh).toBeGreaterThan(25);
+      // Should have navigated well past Turn 1 & Turn 2 (> 200 m around track)
+      expect(proj.sFrac).toBeGreaterThan(0.22);
+      expect(Math.abs(proj.lateralOffsetM)).toBeLessThan(proj.widthM * 0.5 + 3.0);
+    }
   });
 });

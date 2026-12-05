@@ -1,6 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
+  AiKartDriver,
   FIXED_DT,
   GhostPlayer,
   GhostRecorder,
@@ -12,6 +17,8 @@ import {
   SUNRISE_CIRCUIT,
   formatLapTimeMs,
   initPhysics,
+  type AiDifficulty,
+  type AiKartPerception,
   type GhostRecording,
   type KartClassId,
   type KartInput,
@@ -29,7 +36,12 @@ import { createKartVisualRig, type KartVisualRig } from './render/kartMesh.js';
 import { KartParticleSystem } from './render/particles.js';
 import { buildProvingGround, provingGroundSurfaceQuery } from './render/provingGround.js';
 import { buildTrackScene, type TrackSceneHandle } from './render/trackScene.js';
-import { CockpitHud, type CameraMode, type VenueMode } from './ui/CockpitHud.js';
+import {
+  CockpitHud,
+  type CameraMode,
+  type QualityPreset,
+  type VenueMode,
+} from './ui/CockpitHud.js';
 import { HelmetVisor } from './ui/HelmetVisor.js';
 import { TouchControls, type TouchInputState } from './ui/TouchControls.js';
 
@@ -71,11 +83,24 @@ function saveGhost(rec: GhostRecording): void {
   }
 }
 
+interface AiRacerEntry {
+  id: string;
+  kartId: KartClassId;
+  driver: AiKartDriver;
+  rig: KartVisualRig;
+  lapCount: number;
+  lastSFrac: number;
+}
+
 export const App: React.FC = () => {
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const [ready, setReady] = useState(false);
-  const [venue, setVenue] = useState<VenueMode>('sunrise-circuit');
+  const [venue, setVenue] = useState<VenueMode>('quick-race');
   const [kartId, setKartId] = useState<KartClassId>('pro-shifter-kz');
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('hard');
+  const [quality, setQuality] = useState<QualityPreset>(() =>
+    isCoarsePointer() ? 'medium' : 'high'
+  );
   const [cameraMode, setCameraMode] = useState<CameraMode>('driver');
   const [f3Visible, setF3Visible] = useState(false);
   const [fps, setFps] = useState(60);
@@ -94,6 +119,9 @@ export const App: React.FC = () => {
   const [playerPosState, setPlayerPosState] = useState<Vec3>({ x: 0, y: 0, z: 0 });
   const [ghostPosState, setGhostPosState] = useState<Vec3 | null>(null);
   const [remotePosList, setRemotePosList] = useState<Vec3[]>([]);
+  const [racePos, setRacePos] = useState(4);
+  const [totalRacers, setTotalRacers] = useState(4);
+  const [countdownText, setCountdownText] = useState<string | null>(null);
   const [lapTimingState, setLapTimingState] = useState<LapTimingState>(() =>
     new RaceLapTimer(SUNRISE_CIRCUIT).state
   );
@@ -116,6 +144,8 @@ export const App: React.FC = () => {
 
   const venueRef = useRef<VenueMode>(venue);
   const kartIdRef = useRef<KartClassId>(kartId);
+  const aiDiffRef = useRef<AiDifficulty>(aiDifficulty);
+  const qualityRef = useRef<QualityPreset>(quality);
   const cameraModeRef = useRef<CameraMode>(cameraMode);
   const comfortModeRef = useRef<boolean>(comfortMode);
   const racingLineRef = useRef<boolean>(racingLineEnabled);
@@ -126,12 +156,16 @@ export const App: React.FC = () => {
   const sceneRef = useRef<THREE.Scene | null>(null);
   const rigRef = useRef<KartVisualRig | null>(null);
   const ghostRigRef = useRef<KartVisualRig | null>(null);
+  const aiRacersRef = useRef<AiRacerEntry[]>([]);
   const trackHandleRef = useRef<TrackSceneHandle | null>(null);
   const provingGroupRef = useRef<THREE.Group | null>(null);
   const audioRef = useRef<KartAudioEngine>(new KartAudioEngine());
   const lapTimerRef = useRef<RaceLapTimer>(new RaceLapTimer(SUNRISE_CIRCUIT));
   const ghostRecRef = useRef<GhostRecorder>(new GhostRecorder());
   const ghostPlayerRef = useRef<GhostPlayer>(new GhostPlayer());
+
+  const raceStartElapsedRef = useRef<number>(0);
+  const raceStartedRef = useRef<boolean>(true);
 
   const remoteRigsRef = useRef<
     Map<string, { rig: KartVisualRig; kartId: KartClassId; spin: number }>
@@ -150,7 +184,6 @@ export const App: React.FC = () => {
     const scene = sceneRef.current;
     if (!scene) return;
 
-    // Clean old venue visuals
     if (trackHandleRef.current) {
       trackHandleRef.current.dispose();
       trackHandleRef.current = null;
@@ -161,7 +194,7 @@ export const App: React.FC = () => {
     }
 
     let kw: KartWorld;
-    if (targetVenue === 'sunrise-circuit') {
+    if (targetVenue !== 'proving-ground') {
       kw = new KartWorld((x, _y, z) => SUNRISE_CIRCUIT.projectPoint(x, z).surface);
       const mesh = sunriseTrimeshRef.current;
       kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.25, 0.35);
@@ -190,15 +223,22 @@ export const App: React.FC = () => {
         scene.remove(ghostRigRef.current.root);
         ghostRigRef.current = null;
       }
+      for (const ai of aiRacersRef.current) {
+        scene.remove(ai.rig.root);
+        kw.removeKart(ai.id);
+      }
+      aiRacersRef.current = [];
+
       kw.removeKart(LOCAL_KART_ID);
 
       const cfg = KART_CONFIGS[nextKartId];
+      const isQuickRace = venueRef.current === 'quick-race' && !netRef.current.stats.connected;
       let spawnPos = overridePos;
       let spawnYaw = overrideYaw ?? 0;
 
       if (!spawnPos) {
-        if (venueRef.current === 'sunrise-circuit') {
-          const grid = SUNRISE_CIRCUIT.getGridPose(0);
+        if (venueRef.current !== 'proving-ground') {
+          const grid = SUNRISE_CIRCUIT.getGridPose(isQuickRace ? 3 : 0);
           spawnPos = { x: grid.pos.x, y: grid.pos.y + cfg.cogHeightM + 0.02, z: grid.pos.z };
           spawnYaw = grid.yawRad;
         } else {
@@ -224,16 +264,61 @@ export const App: React.FC = () => {
       predRef.current = pred;
       netSeqRef.current = 0;
 
-      // Reset lap timer & ghost
       lapTimerRef.current.reset();
       ghostRecRef.current.startNewLap();
-      const savedGhost = loadSavedGhost(SUNRISE_CIRCUIT.def.id, nextKartId);
-      ghostPlayerRef.current.setRecording(savedGhost);
-      if (savedGhost && venueRef.current === 'sunrise-circuit') {
-        const gRig = createKartVisualRig(cfg, 0, { isGhost: true });
-        gRig.setHeadVisible(true);
-        scene.add(gRig.root);
-        ghostRigRef.current = gRig;
+
+      if (isQuickRace) {
+        // Spawn 3 AI rivals ahead on grid slots 0, 1, 2
+        const rivalLiveries = [
+          { kartId: nextKartId, livery: 1, num: '11' },
+          { kartId: nextKartId, livery: 2, num: '24' },
+          { kartId: nextKartId === 'pro-shifter-kz' ? 'junior-sprint' : nextKartId, livery: 0, num: '99' },
+        ] as const;
+        rivalLiveries.forEach((rv, idx) => {
+          const rCfg = KART_CONFIGS[rv.kartId];
+          const gp = SUNRISE_CIRCUIT.getGridPose(idx);
+          const aiId = `ai_${idx + 1}`;
+          kw.addKart({
+            id: aiId,
+            kartId: rv.kartId,
+            pos: { x: gp.pos.x, y: gp.pos.y + rCfg.cogHeightM + 0.02, z: gp.pos.z },
+            yawRad: gp.yawRad,
+          });
+          const aiRig = createKartVisualRig(rCfg, rv.livery, { raceNumber: rv.num });
+          aiRig.setHeadVisible(true);
+          scene.add(aiRig.root);
+          aiRacersRef.current.push({
+            id: aiId,
+            kartId: rv.kartId,
+            driver: new AiKartDriver(aiDiffRef.current, idx),
+            rig: aiRig,
+            lapCount: 1,
+            lastSFrac: 0.99,
+          });
+        });
+
+        // Dramatic quick 1.0 s 5-red-light countdown
+        raceStartElapsedRef.current = 0;
+        raceStartedRef.current = false;
+        setTotalRacers(4);
+        setRacePos(4);
+        setCountdownText('LIGHTS');
+        trackHandleRef.current?.setStartLights(1, false);
+      } else {
+        raceStartedRef.current = true;
+        setTotalRacers(1);
+        setRacePos(1);
+        setCountdownText(null);
+        trackHandleRef.current?.setStartLights(0, true);
+
+        const savedGhost = loadSavedGhost(SUNRISE_CIRCUIT.def.id, nextKartId);
+        ghostPlayerRef.current.setRecording(savedGhost);
+        if (savedGhost && venueRef.current === 'time-trial') {
+          const gRig = createKartVisualRig(cfg, 0, { isGhost: true });
+          gRig.setHeadVisible(true);
+          scene.add(gRig.root);
+          ghostRigRef.current = gRig;
+        }
       }
     },
     []
@@ -248,6 +333,17 @@ export const App: React.FC = () => {
       spawnLocalKart(kartIdRef.current);
     },
     [rebuildVenueWorld, spawnLocalKart]
+  );
+
+  const handleSelectAiDifficulty = useCallback(
+    (d: AiDifficulty) => {
+      setAiDifficulty(d);
+      aiDiffRef.current = d;
+      if (venueRef.current === 'quick-race') {
+        spawnLocalKart(kartIdRef.current);
+      }
+    },
+    [spawnLocalKart]
   );
 
   const handleSelectKart = useCallback(
@@ -300,6 +396,14 @@ export const App: React.FC = () => {
     });
   }, []);
 
+  const handleToggleQuality = useCallback(() => {
+    setQuality((prev) => {
+      const next = prev === 'high' ? 'medium' : 'high';
+      qualityRef.current = next;
+      return next;
+    });
+  }, []);
+
   const handleConnectOnline = useCallback(() => {
     audioRef.current.unlock();
     const wsUrl =
@@ -310,15 +414,17 @@ export const App: React.FC = () => {
     netRef.current.connect({
       url: wsUrl,
       roomId: roomInput || 'GP0001',
-      trackId: venueRef.current,
+      trackId: venueRef.current === 'proving-ground' ? 'proving-ground' : 'sunrise-circuit',
       name: `Driver_${Math.floor(Math.random() * 900 + 100)}`,
       kartId: chosenKart,
       netemRttMs: netemEnabled ? 150 : 0,
       netemLossPct: netemEnabled ? 2 : 0,
       onWelcome: (w) => {
-        if (w.trackId !== venueRef.current) {
-          setVenue(w.trackId);
-          rebuildVenueWorld(w.trackId);
+        const targetVenue: VenueMode =
+          w.trackId === 'proving-ground' ? 'proving-ground' : 'time-trial';
+        if (venueRef.current !== targetVenue) {
+          setVenue(targetVenue);
+          rebuildVenueWorld(targetVenue);
         }
         spawnLocalKart(w.kartId, w.spawnPos, w.spawnYawRad);
       },
@@ -356,32 +462,48 @@ export const App: React.FC = () => {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(host.clientWidth, host.clientHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.06;
+    renderer.toneMappingExposure = 1.05;
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.environment = buildProceduralEnvMap(renderer);
     sceneRef.current = scene;
 
-    const particles = new KartParticleSystem(scene);
-
     const camera = new THREE.PerspectiveCamera(
-      90,
+      86,
       host.clientWidth / Math.max(1, host.clientHeight),
       0.04,
       650
     );
 
+    // Selective High-Quality Bloom Post-Processing Pipeline (half-res bloom)
+    const composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.max(1, host.clientWidth * 0.5), Math.max(1, host.clientHeight * 0.5)),
+      0.18,
+      0.28,
+      0.95
+    );
+    composer.addPass(bloomPass);
+    composer.addPass(new OutputPass());
+
+    const particles = new KartParticleSystem(scene);
+
     const onResize = () => {
       if (!host) return;
-      camera.aspect = host.clientWidth / Math.max(1, host.clientHeight);
+      const w = host.clientWidth;
+      const h = Math.max(1, host.clientHeight);
+      camera.aspect = w / h;
       camera.updateProjectionMatrix();
-      renderer.setSize(host.clientWidth, host.clientHeight);
+      renderer.setSize(w, h);
+      composer.setSize(w, h);
+      bloomPass.setSize(Math.max(1, w * 0.5), Math.max(1, h * 0.5));
     };
     window.addEventListener('resize', onResize);
 
@@ -391,7 +513,6 @@ export const App: React.FC = () => {
       await initPhysics();
       if (disposed) return;
 
-      // Re-init world after WASM ready
       rebuildVenueWorld(venueRef.current);
       spawnLocalKart(kartIdRef.current);
       setReady(true);
@@ -429,6 +550,22 @@ export const App: React.FC = () => {
         if (actions.resetKart && !netRef.current.stats.connected) spawnLocalKart(kartIdRef.current);
         if (actions.cycleCamera) handleCycleCamera();
 
+        // 5-Light Quick Race Start Countdown (0.28s per light -> 1.4s then GO!)
+        if (!raceStartedRef.current) {
+          raceStartElapsedRef.current += frameDt;
+          const t = raceStartElapsedRef.current;
+          const lights = Math.min(5, Math.floor(t / 0.28) + 1);
+          if (t < 1.45) {
+            trackHandleRef.current?.setStartLights(lights, false);
+            setCountdownText(`${Math.min(3, Math.max(1, Math.ceil((1.45 - t) * 2.1)))}`);
+          } else {
+            raceStartedRef.current = true;
+            trackHandleRef.current?.setStartLights(0, true);
+            setCountdownText('GO!');
+            setTimeout(() => setCountdownText(null), 700);
+          }
+        }
+
         const kw = worldRef.current!;
         const isOnline = netRef.current.stats.connected && predRef.current !== null;
 
@@ -449,9 +586,49 @@ export const App: React.FC = () => {
           accumulator += frameDt;
           while (accumulator >= FIXED_DT) {
             const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
-            latestInput = inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current);
+            const sampled = inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current);
+            latestInput = raceStartedRef.current
+              ? sampled
+              : { throttle: 0, brake: 0.4, steer: 0, shiftUp: false, shiftDown: false };
             prevPose = currPose;
-            kw.step({ [LOCAL_KART_ID]: latestInput }, FIXED_DT);
+
+            const stepInputs: Record<string, KartInput> = { [LOCAL_KART_ID]: latestInput };
+
+            // Step AI Rivals in Quick Race
+            if (aiRacersRef.current.length > 0) {
+              if (!raceStartedRef.current) {
+                for (const ai of aiRacersRef.current) {
+                  stepInputs[ai.id] = { throttle: 0.35, brake: 0.6, steer: 0, shiftUp: false, shiftDown: false };
+                }
+              } else {
+                const perceptions: AiKartPerception[] = [
+                  {
+                    id: LOCAL_KART_ID,
+                    pos: currPose.pos,
+                    rot: currPose.rot,
+                    telemetry: telBefore!,
+                    kartId: kartIdRef.current,
+                  },
+                  ...aiRacersRef.current.map((ai) => ({
+                    id: ai.id,
+                    pos: kw.getKartPose(ai.id)!.pos,
+                    rot: kw.getKartPose(ai.id)!.rot,
+                    telemetry: kw.getKartTelemetry(ai.id)!,
+                    kartId: ai.kartId,
+                  })),
+                ];
+                for (let i = 0; i < aiRacersRef.current.length; i++) {
+                  const ai = aiRacersRef.current[i]!;
+                  stepInputs[ai.id] = ai.driver.computeInput(
+                    perceptions[i + 1]!,
+                    perceptions,
+                    SUNRISE_CIRCUIT
+                  );
+                }
+              }
+            }
+
+            kw.step(stepInputs, FIXED_DT);
             currPose = kw.getKartPose(LOCAL_KART_ID)!;
             accumulator -= FIXED_DT;
           }
@@ -481,10 +658,37 @@ export const App: React.FC = () => {
         const tel = kw.getKartTelemetry(LOCAL_KART_ID);
         const cfg = KART_CONFIGS[kartIdRef.current];
 
-        // Update Lap Timing & 20 Hz Sampled-State Ghost on Sunrise Circuit
+        // Update AI Rivals Visuals + Race Position
+        const aiPositions: Vec3[] = [];
+        let playerPlace = 1;
+        const timer = lapTimerRef.current;
+        const playerProgress =
+          (timer.state.lapNumber - 1) +
+          (timer.state.progressFrac > 0.9 && timer.state.lapNumber === 1 && !raceStartedRef.current
+            ? timer.state.progressFrac - 1
+            : timer.state.progressFrac);
+
+        for (const ai of aiRacersRef.current) {
+          const ap = kw.getKartPose(ai.id);
+          const at = kw.getKartTelemetry(ai.id);
+          if (ap && at) {
+            ai.rig.root.position.set(ap.pos.x, ap.pos.y, ap.pos.z);
+            ai.rig.root.quaternion.set(ap.rot.x, ap.rot.y, ap.rot.z, ap.rot.w);
+            ai.rig.updateFromTelemetry(at, KART_CONFIGS[ai.kartId]);
+            aiPositions.push(ap.pos);
+
+            const proj = SUNRISE_CIRCUIT.projectPoint(ap.pos.x, ap.pos.z);
+            if (ai.lastSFrac > 0.85 && proj.sFrac < 0.15) ai.lapCount += 1;
+            ai.lastSFrac = proj.sFrac;
+            const aiProg =
+              ai.lapCount - 1 + (proj.sFrac > 0.9 && ai.lapCount === 1 && !raceStartedRef.current ? proj.sFrac - 1 : proj.sFrac);
+            if (aiProg > playerProgress) playerPlace += 1;
+          }
+        }
+
+        // Lap Timing & 20 Hz Sampled-State Ghost
         let ghostSamplePos: Vec3 | null = null;
-        if (venueRef.current === 'sunrise-circuit' && tel) {
-          const timer = lapTimerRef.current;
+        if (venueRef.current !== 'proving-ground' && tel) {
           timer.update(pInterp.x, pInterp.z, frameDt, (lapMs, valid) => {
             if (valid) {
               const finalized = ghostRecRef.current.finalize(
@@ -497,12 +701,6 @@ export const App: React.FC = () => {
                 if (!curBest || finalized.lapTimeMs < curBest.lapTimeMs) {
                   saveGhost(finalized);
                   ghostPlayerRef.current.setRecording(finalized);
-                  if (!ghostRigRef.current) {
-                    const gRig = createKartVisualRig(cfg, 0, { isGhost: true });
-                    gRig.setHeadVisible(true);
-                    scene.add(gRig.root);
-                    ghostRigRef.current = gRig;
-                  }
                 }
               }
             }
@@ -540,10 +738,9 @@ export const App: React.FC = () => {
         if (rig && tel) {
           rig.root.position.copy(pInterp);
           rig.root.quaternion.copy(qInterp);
-          const timerState = lapTimerRef.current.state;
-          const deltaMs = timerState.liveDeltaMs;
+          const deltaMs = timer.state.liveDeltaMs;
           rig.updateFromTelemetry(tel, cfg, {
-            lapText: `L${timerState.lapNumber} ${formatLapTimeMs(timerState.currentLapMs)}`,
+            lapText: `L${timer.state.lapNumber} ${formatLapTimeMs(timer.state.currentLapMs)}`,
             deltaText:
               deltaMs === null
                 ? '--.---'
@@ -557,34 +754,38 @@ export const App: React.FC = () => {
 
           const mode = cameraModeRef.current;
           if (mode === 'driver') {
+            // Calibrated KartKraft-style First-Person Helmet POV (180026 / 180107)
             const comfort = comfortModeRef.current;
-            const swayX = comfort ? 0 : THREE.MathUtils.clamp(-tel.latG * 0.025, -0.04, 0.04);
-            const pitchZ = comfort ? 0 : THREE.MathUtils.clamp(tel.lonG * 0.02, -0.03, 0.03);
+            const swayX = comfort ? 0 : THREE.MathUtils.clamp(-tel.latG * 0.024, -0.038, 0.038);
+            const pitchZ = comfort ? 0 : THREE.MathUtils.clamp(tel.lonG * 0.018, -0.028, 0.028);
 
-            // Kerb rumble vertical micro-jitter
             let kerbJitter = 0;
             if (!comfort && tel.speedKmh > 15) {
               if (tel.wheels.some((w) => w.contact && (w.surface === 'kerb' || w.surface === 'gravel'))) {
-                kerbJitter = Math.sin(now * 0.075) * 0.0055;
+                kerbJitter = Math.sin(now * 0.08) * 0.005;
               }
             }
 
-            const eyeLocal = new THREE.Vector3(swayX, 0.46 + kerbJitter, 0.11 + pitchZ);
+            const eyeLocal = new THREE.Vector3(swayX, 0.51 + kerbJitter, 0.16 + pitchZ);
             eyeLocal.applyQuaternion(qInterp).add(pInterp);
 
             const lookBack = inputCtrl.isLookingBack();
             const lookYaw = lookBack ? Math.PI : inputCtrl.getLookYawRad();
-            const lookDir = new THREE.Vector3(Math.sin(lookYaw) * 4.5, 0.34, -Math.cos(lookYaw) * 4.5);
+            const lookDir = new THREE.Vector3(
+              Math.sin(lookYaw) * 4.8,
+              0.27,
+              -Math.cos(lookYaw) * 4.8
+            );
             const lookLocal = lookDir.applyQuaternion(qInterp).add(pInterp);
 
             camera.position.copy(eyeLocal);
-            const leanAngle = comfort ? 0 : THREE.MathUtils.clamp(tel.latG * 0.035, -0.06, 0.06);
+            const leanAngle = comfort ? 0 : THREE.MathUtils.clamp(tel.latG * 0.032, -0.055, 0.055);
             camera.up
               .set(Math.sin(leanAngle), Math.cos(leanAngle), 0)
               .applyQuaternion(qInterp);
             camera.lookAt(lookLocal);
 
-            const targetFov = comfort ? 90 : 90 + Math.min(12, tel.speedKmh * 0.09);
+            const targetFov = comfort ? 86 : 86 + Math.min(12, tel.speedKmh * 0.095);
             if (Math.abs(camera.fov - targetFov) > 0.1) {
               camera.fov = targetFov;
               camera.updateProjectionMatrix();
@@ -616,7 +817,7 @@ export const App: React.FC = () => {
           }
         }
 
-        const remotePositions: Vec3[] = [];
+        const remotePositions: Vec3[] = [...aiPositions];
         if (isOnline) {
           const remotes = netRef.current.sampleRemotes();
           const activeIds = new Set<string>();
@@ -653,7 +854,11 @@ export const App: React.FC = () => {
           }
         }
 
-        renderer.render(scene, camera);
+        if (qualityRef.current === 'high') {
+          composer.render();
+        } else {
+          renderer.render(scene, camera);
+        }
 
         frameCount += 1;
         fpsAccum += frameDt;
@@ -669,7 +874,8 @@ export const App: React.FC = () => {
           setPlayerPosState({ x: pInterp.x, y: pInterp.y, z: pInterp.z });
           setGhostPosState(ghostSamplePos);
           setRemotePosList(remotePositions);
-          setLapTimingState({ ...lapTimerRef.current.state });
+          setRacePos(playerPlace);
+          setLapTimingState({ ...timer.state });
           setNetStats({ ...netRef.current.stats });
           if (predRef.current) {
             setReconcileMetrics({ ...predRef.current.metrics });
@@ -692,6 +898,7 @@ export const App: React.FC = () => {
       inputCtrl.detach();
       netInst.disconnect();
       audioInst.dispose();
+      composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
@@ -723,7 +930,7 @@ export const App: React.FC = () => {
             zIndex: 50,
           }}
         >
-          Initializing Rapier WASM &amp; Sunrise Circuit…
+          Initializing Rapier WASM &amp; Sunrise GP Circuit…
         </div>
       )}
       <CockpitHud
@@ -733,8 +940,13 @@ export const App: React.FC = () => {
         ghostPos={ghostPosState}
         remotePositions={remotePosList}
         lapTiming={lapTimingState}
+        racePos={racePos}
+        totalRacers={totalRacers}
+        countdownText={countdownText}
         f3Visible={f3Visible}
         kartId={kartId}
+        aiDifficulty={aiDifficulty}
+        quality={quality}
         cameraMode={cameraMode}
         fps={fps}
         telemetry={telemetry}
@@ -755,6 +967,8 @@ export const App: React.FC = () => {
         onToggleMute={handleToggleMute}
         onToggleComfort={handleToggleComfort}
         onSelectVenue={handleSelectVenue}
+        onSelectAiDifficulty={handleSelectAiDifficulty}
+        onToggleQuality={handleToggleQuality}
         onConnectOnline={handleConnectOnline}
         onDisconnectOnline={handleDisconnectOnline}
         onSelectKart={handleSelectKart}

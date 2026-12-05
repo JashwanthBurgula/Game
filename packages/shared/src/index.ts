@@ -13,3 +13,4 @@ export * from './tracks/spline.js';
 export * from './tracks/sunriseCircuit.js';
 export * from './race/timing.js';
 export * from './race/ghost.js';
+export * from './ai/driver.js';

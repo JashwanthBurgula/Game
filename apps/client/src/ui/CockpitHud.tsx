@@ -3,6 +3,7 @@ import {
   KART_CONFIGS,
   KART_IDS,
   formatLapTimeMs,
+  type AiDifficulty,
   type CompiledTrack,
   type KartClassId,
   type KartInput,
@@ -26,7 +27,8 @@ import {
 import { Minimap } from './Minimap.js';
 
 export type CameraMode = 'driver' | 'chase' | 'orbit';
-export type VenueMode = 'sunrise-circuit' | 'proving-ground';
+export type VenueMode = 'quick-race' | 'time-trial' | 'proving-ground';
+export type QualityPreset = 'high' | 'medium';
 
 interface CockpitHudProps {
   venue: VenueMode;
@@ -35,8 +37,13 @@ interface CockpitHudProps {
   ghostPos: Vec3 | null;
   remotePositions: Vec3[];
   lapTiming: LapTimingState;
+  racePos: number;
+  totalRacers: number;
+  countdownText: string | null;
   f3Visible: boolean;
   kartId: KartClassId;
+  aiDifficulty: AiDifficulty;
+  quality: QualityPreset;
   cameraMode: CameraMode;
   fps: number;
   telemetry: KartTelemetry | null;
@@ -57,6 +64,8 @@ interface CockpitHudProps {
   onToggleMute: () => void;
   onToggleComfort: () => void;
   onSelectVenue: (v: VenueMode) => void;
+  onSelectAiDifficulty: (d: AiDifficulty) => void;
+  onToggleQuality: () => void;
   onConnectOnline: () => void;
   onDisconnectOnline: () => void;
   onSelectKart: (id: KartClassId) => void;
@@ -78,8 +87,13 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   ghostPos,
   remotePositions,
   lapTiming,
+  racePos,
+  totalRacers,
+  countdownText,
   f3Visible,
   kartId,
+  aiDifficulty,
+  quality,
   cameraMode,
   fps,
   telemetry,
@@ -100,6 +114,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onToggleMute,
   onToggleComfort,
   onSelectVenue,
+  onSelectAiDifficulty,
+  onToggleQuality,
   onConnectOnline,
   onDisconnectOnline,
   onSelectKart,
@@ -114,7 +130,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     padding: '6px 8px',
     borderRadius: 8,
     border: active ? '1px solid #38bdf8' : '1px solid rgba(148,163,184,0.22)',
-    background: active ? 'rgba(56,189,248,0.2)' : 'rgba(15,23,42,0.78)',
+    background: active ? 'rgba(56,189,248,0.22)' : 'rgba(15,23,42,0.78)',
     color: active ? '#e0f2fe' : '#cbd5e1',
     opacity: disabled ? 0.45 : 1,
     cursor: disabled ? 'not-allowed' : 'pointer',
@@ -137,7 +153,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           flexDirection: 'column',
           gap: 6,
           zIndex: 22,
-          maxWidth: 'calc(100vw - 140px)',
+          maxWidth: 'calc(100vw - 150px)',
         }}
       >
         <div
@@ -157,7 +173,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           <button
             onClick={() => setMenuOpen((o) => !o)}
             style={iconBtnStyle(menuOpen)}
-            title="Kart, Track & Multiplayer Menu"
+            title="Kart, Track, AI & Multiplayer Menu"
           >
             <IconSteeringWheel size={16} color="#38bdf8" />
             <span>{cfg.name}</span>
@@ -172,12 +188,12 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             onClick={onReset}
             disabled={netStats.connected}
             style={iconBtnStyle(false, netStats.connected)}
-            title="Reset Kart [R]"
+            title="Restart / Reset [R]"
           >
             <IconReset size={14} />
           </button>
 
-          {venue === 'sunrise-circuit' && (
+          {venue !== 'proving-ground' && (
             <button onClick={onToggleRacingLine} style={iconBtnStyle(racingLineEnabled)} title="Racing Line Coach">
               <IconTrack size={14} />
             </button>
@@ -200,30 +216,37 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           </span>
         </div>
 
-        {/* COLLAPSIBLE SETUP / MULTIPLAYER DRAWER */}
+        {/* COLLAPSIBLE SETUP / RACE / MULTIPLAYER DRAWER */}
         {menuOpen && (
           <div
             style={{
-              background: 'rgba(8, 13, 24, 0.92)',
+              background: 'rgba(8, 13, 24, 0.93)',
               backdropFilter: 'blur(14px)',
               border: '1px solid rgba(148, 163, 184, 0.24)',
               borderRadius: 12,
               padding: '10px 12px',
-              width: 'min(390px, calc(100vw - 24px))',
+              width: 'min(410px, calc(100vw - 24px))',
               display: 'flex',
               flexDirection: 'column',
               gap: 9,
               boxShadow: '0 14px 36px rgba(0,0,0,0.55)',
             }}
           >
-            {/* Venue / Track */}
-            <div style={{ display: 'flex', gap: 6 }}>
+            {/* Mode / Venue */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
               <button
                 disabled={netStats.connected}
-                onClick={() => onSelectVenue('sunrise-circuit')}
-                style={iconBtnStyle(venue === 'sunrise-circuit', netStats.connected)}
+                onClick={() => onSelectVenue('quick-race')}
+                style={iconBtnStyle(venue === 'quick-race', netStats.connected)}
               >
-                Sunrise Circuit (GP)
+                Quick Race (vs 3 AI)
+              </button>
+              <button
+                disabled={netStats.connected}
+                onClick={() => onSelectVenue('time-trial')}
+                style={iconBtnStyle(venue === 'time-trial', netStats.connected)}
+              >
+                Time Trial + Ghost
               </button>
               <button
                 disabled={netStats.connected}
@@ -233,6 +256,22 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 Proving Ground
               </button>
             </div>
+
+            {/* AI Difficulty when in Quick Race */}
+            {venue === 'quick-race' && !netStats.connected && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11 }}>
+                <span style={{ color: '#94a3b8' }}>AI:</span>
+                {(['easy', 'medium', 'hard', 'pro'] as AiDifficulty[]).map((d) => (
+                  <button
+                    key={d}
+                    onClick={() => onSelectAiDifficulty(d)}
+                    style={iconBtnStyle(aiDifficulty === d)}
+                  >
+                    {d.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Kart Class Selector */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
@@ -248,12 +287,15 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               ))}
             </div>
 
-            {/* Comfort Mode & Look Controls hint */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11 }}>
-              <button onClick={onToggleComfort} style={iconBtnStyle(comfortMode)}>
-                Motion Comfort: {comfortMode ? 'ON' : 'OFF'}
+            {/* Graphics Quality & Comfort Mode */}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 11 }}>
+              <button onClick={onToggleQuality} style={iconBtnStyle(quality === 'high')}>
+                GFX: {quality.toUpperCase()}
               </button>
-              <span style={{ color: '#94a3b8' }}>C: Look Back · Shift/Q: Gears</span>
+              <button onClick={onToggleComfort} style={iconBtnStyle(comfortMode)}>
+                Comfort: {comfortMode ? 'ON' : 'OFF'}
+              </button>
+              <span style={{ color: '#94a3b8' }}>C: Back · Shift/Q: Gears</span>
             </div>
 
             {/* Online Room Quick Join */}
@@ -328,7 +370,33 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         )}
       </div>
 
-      {/* TOP-RIGHT TIMING & MINIMAP CLUSTER (SUNRISE CIRCUIT) */}
+      {/* LOWER-CENTER COUNTDOWN BANNER (keeps start gantry 100% clear) */}
+      {countdownText && (
+        <div
+          className="mono"
+          style={{
+            position: 'fixed',
+            bottom: '126px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            padding: '8px 24px',
+            borderRadius: 12,
+            background: 'rgba(8, 13, 24, 0.84)',
+            border: `2px solid ${countdownText === 'GO!' ? '#22c55e' : '#ef4444'}`,
+            color: countdownText === 'GO!' ? '#4ade80' : '#f8fafc',
+            fontSize: 28,
+            fontWeight: 900,
+            letterSpacing: '0.12em',
+            zIndex: 28,
+            pointerEvents: 'none',
+            boxShadow: '0 10px 30px rgba(0,0,0,0.55)',
+          }}
+        >
+          {countdownText}
+        </div>
+      )}
+
+      {/* TOP-RIGHT TIMING, POSITION & MINIMAP CLUSTER */}
       <div
         style={{
           position: 'fixed',
@@ -341,7 +409,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           zIndex: 20,
         }}
       >
-        {venue === 'sunrise-circuit' && (
+        {venue !== 'proving-ground' && (
           <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
             <div
               className="mono"
@@ -357,7 +425,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
-                <span style={{ color: '#38bdf8', fontWeight: 700 }}>LAP {lapTiming.lapNumber}</span>
+                <span style={{ color: '#38bdf8', fontWeight: 800 }}>
+                  {totalRacers > 1 ? `POS ${racePos}/${totalRacers} · ` : ''}LAP {lapTiming.lapNumber}
+                </span>
                 {!lapTiming.lapValid && (
                   <span style={{ color: '#f87171', fontSize: 9.5, fontWeight: 700 }}>OFF-TRACK</span>
                 )}
@@ -473,7 +543,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         )}
       </div>
 
-      {/* BOTTOM-CENTER COMPACT MOTORSPORT CLUSTER (Mobile & Desktop) */}
+      {/* BOTTOM-CENTER COMPACT MOTORSPORT CLUSTER */}
       {telemetry && (
         <div
           className="mono"
@@ -534,7 +604,6 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 }}
               />
             </div>
-            {/* Mini Pedal Indicators */}
             <div style={{ display: 'flex', gap: 4, marginTop: 4 }}>
               <div style={{ flex: 1, height: 3, background: '#1e293b', borderRadius: 2 }}>
                 <div style={{ width: `${input.brake * 100}%`, height: '100%', background: '#ef4444' }} />

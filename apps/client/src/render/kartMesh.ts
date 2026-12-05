@@ -48,6 +48,24 @@ function getCarbonTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+let cachedContactShadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTexture(): THREE.CanvasTexture {
+  if (cachedContactShadowTex) return cachedContactShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.72)');
+  grad.addColorStop(0.55, 'rgba(0, 0, 0, 0.42)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  cachedContactShadowTex = tex;
+  return tex;
+}
+
 function makeNumberPlateTexture(numStr: string, bgHex: string, fgHex: string): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 128;
@@ -70,10 +88,10 @@ function makeNumberPlateTexture(numStr: string, bgHex: string, fgHex: string): T
 
 function makeExtrudedNoseGeometry(): THREE.ExtrudeGeometry {
   const shape = new THREE.Shape();
-  shape.moveTo(-0.21, 0);
-  shape.lineTo(0.21, 0);
-  shape.lineTo(0.16, 0.34);
-  shape.quadraticCurveTo(0, 0.43, -0.16, 0.34);
+  shape.moveTo(-0.22, 0);
+  shape.lineTo(0.22, 0);
+  shape.lineTo(0.17, 0.36);
+  shape.quadraticCurveTo(0, 0.45, -0.17, 0.36);
   shape.closePath();
 
   const geo = new THREE.ExtrudeGeometry(shape, {
@@ -114,21 +132,20 @@ function makeTire(radius: number, width: number, hasBrakeDisc: boolean, ghost: b
   const grp = new THREE.Group();
 
   const rubberMat = new THREE.MeshStandardMaterial({
-    color: '#16181d',
-    roughness: 0.65,
-    metalness: 0.06,
+    color: '#17191f',
+    roughness: 0.48,
+    metalness: 0.08,
     transparent: ghost,
     opacity: ghost ? 0.35 : 1,
   });
   const rimMat = new THREE.MeshStandardMaterial({
     color: '#e2e8f0',
-    roughness: 0.2,
+    roughness: 0.22,
     metalness: 0.9,
     transparent: ghost,
     opacity: ghost ? 0.35 : 1,
   });
 
-  // Main tire tread cylinder oriented along X
   const tireGeo = new THREE.CylinderGeometry(radius, radius, width, 28);
   tireGeo.rotateZ(Math.PI * 0.5);
   const tire = new THREE.Mesh(tireGeo, rubberMat);
@@ -136,7 +153,6 @@ function makeTire(radius: number, width: number, hasBrakeDisc: boolean, ghost: b
   tire.receiveShadow = !ghost;
   grp.add(tire);
 
-  // Rounded tire shoulder rings
   const shoulderMat = new THREE.MeshStandardMaterial({
     color: '#20242c',
     roughness: 0.55,
@@ -152,14 +168,25 @@ function makeTire(radius: number, width: number, hasBrakeDisc: boolean, ghost: b
     grp.add(ring);
   }
 
-  // Alloy wheel rim + 5-spoke center
+  // Yellow racing slick sidewall ring (MG/Mojo style from reference)
+  if (!ghost) {
+    const yellowBandMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
+    for (const s of [-1, 1]) {
+      const bandGeo = new THREE.RingGeometry(radius * 0.62, radius * 0.68, 24);
+      bandGeo.rotateY(s * Math.PI * 0.5);
+      const band = new THREE.Mesh(bandGeo, yellowBandMat);
+      band.position.x = s * (width * 0.505);
+      grp.add(band);
+    }
+  }
+
   const rimGeo = new THREE.CylinderGeometry(radius * 0.54, radius * 0.54, width + 0.008, 20);
   rimGeo.rotateZ(Math.PI * 0.5);
   grp.add(new THREE.Mesh(rimGeo, rimMat));
 
   const spokeMat = new THREE.MeshStandardMaterial({
-    color: '#334155',
-    roughness: 0.25,
+    color: '#1e293b',
+    roughness: 0.28,
     metalness: 0.85,
     transparent: ghost,
     opacity: ghost ? 0.35 : 1,
@@ -191,13 +218,13 @@ export function createKartVisualRig(
   const root = new THREE.Group();
 
   const primaryMat = ghost
-    ? new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.35, wireframe: false })
+    ? new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.35 })
     : new THREE.MeshPhysicalMaterial({
         color: livery.primaryHex,
-        roughness: 0.22,
+        roughness: 0.2,
         metalness: 0.28,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.12,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.1,
       });
 
   const secondaryMat = ghost
@@ -215,12 +242,12 @@ export function createKartVisualRig(
         color: livery.accentHex,
         roughness: 0.2,
         metalness: 0.45,
-        clearcoat: 0.7,
+        clearcoat: 0.75,
       });
 
   const steelMat = new THREE.MeshStandardMaterial({
-    color: '#94a3b8',
-    roughness: 0.2,
+    color: '#cbd5e1',
+    roughness: 0.18,
     metalness: 0.92,
     transparent: ghost,
     opacity: ghost ? 0.3 : 1,
@@ -240,6 +267,22 @@ export function createKartVisualRig(
   const floorY = -config.cogHeightM + 0.095;
   const frontZ = -config.cogRearBias * config.wheelbaseM;
   const rearZ = (1 - config.cogRearBias) * config.wheelbaseM;
+
+  // Ground contact AO shadow decal under chassis
+  if (!ghost) {
+    const shadowPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(config.rearTrackM + 0.35, config.wheelbaseM + 0.75),
+      new THREE.MeshBasicMaterial({
+        map: getContactShadowTexture(),
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.85,
+      })
+    );
+    shadowPlane.rotation.x = -Math.PI * 0.5;
+    shadowPlane.position.set(0, -config.cogHeightM + 0.012, -0.05);
+    bodyOrigin.add(shadowPlane);
+  }
 
   // 1. Floor tray & tubular chassis
   const floorTray = new THREE.Mesh(
@@ -262,7 +305,25 @@ export function createKartVisualRig(
     bodyOrigin.add(rail);
   }
 
-  // Front tie-rods & axle beam
+  // Visible footwell pedals & brake master cylinder (KartKraft 180107 detail)
+  if (!ghost) {
+    const masterCyl = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, 0.09, 10),
+      new THREE.MeshStandardMaterial({ color: '#dc2626', roughness: 0.3, metalness: 0.6 })
+    );
+    masterCyl.rotation.x = Math.PI * 0.5;
+    masterCyl.position.set(0.04, floorY + 0.05, frontZ + 0.14);
+    bodyOrigin.add(masterCyl);
+
+    for (const px of [-0.14, 0.14]) {
+      const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.095, 0.015), steelMat);
+      pedal.position.set(px, floorY + 0.075, frontZ + 0.04);
+      pedal.rotation.x = -0.3;
+      bodyOrigin.add(pedal);
+    }
+  }
+
+  // Front beam & angled tie-rods
   const frontBeam = new THREE.Mesh(
     new THREE.CylinderGeometry(0.015, 0.015, config.frontTrackM - 0.12, 12),
     steelMat
@@ -271,7 +332,6 @@ export function createKartVisualRig(
   frontBeam.position.set(0, floorY + 0.035, frontZ);
   bodyOrigin.add(frontBeam);
 
-  // Visible steering tie-rods angled back from kingpins to steering column
   for (const side of [-1, 1]) {
     const tieRod = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.42, 8), steelMat);
     tieRod.rotation.z = Math.PI * 0.5;
@@ -308,7 +368,6 @@ export function createKartVisualRig(
   nassau.castShadow = !ghost;
   bodyOrigin.add(nassau);
 
-  // Racing number plate on Nassau panel
   if (!ghost) {
     const numTex = makeNumberPlateTexture(options?.raceNumber ?? '07', '#f8fafc', '#0f172a');
     const plate = new THREE.Mesh(
@@ -335,7 +394,7 @@ export function createKartVisualRig(
     bodyOrigin.add(stripe);
   }
 
-  // GT-Pod full wrap-around bumper
+  // GT-Pod wrap-around bumper
   if (config.style === 'gt-pod') {
     const frontBumper = new THREE.Mesh(
       new THREE.BoxGeometry(config.frontTrackM + 0.18, 0.085, 0.10),
@@ -356,7 +415,7 @@ export function createKartVisualRig(
     }
   }
 
-  // Aero-Apex / Superkart high rear spoiler
+  // Aero-Apex / Superkart rear spoiler + rear rain LED light
   if (config.style === 'aero-apex' || config.style === 'superkart') {
     const wingMat = config.style === 'aero-apex' ? secondaryMat : primaryMat;
     const wing = new THREE.Mesh(new THREE.BoxGeometry(config.rearTrackM * 0.92, 0.032, 0.24), wingMat);
@@ -374,6 +433,20 @@ export function createKartVisualRig(
       strut.position.set(side * 0.18, floorY + 0.34, rearZ + 0.20);
       bodyOrigin.add(strut);
     }
+  }
+
+  // Rear Rain / Brake Light (like Ashvex #7 in Screenshot 180032)
+  if (!ghost) {
+    const tailLight = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.055, 0.02),
+      new THREE.MeshStandardMaterial({
+        color: '#ef4444',
+        emissive: '#ef4444',
+        emissiveIntensity: 1.6,
+      })
+    );
+    tailLight.position.set(0, floorY + 0.14, rearZ + 0.28);
+    bodyOrigin.add(tailLight);
   }
 
   // Powertrain unit
@@ -404,8 +477,8 @@ export function createKartVisualRig(
   bodyOrigin.add(seatBack);
 
   const suitMat = new THREE.MeshStandardMaterial({
-    color: livery.secondaryHex,
-    roughness: 0.65,
+    color: '#111827',
+    roughness: 0.72,
     transparent: ghost,
     opacity: ghost ? 0.3 : 1,
   });
@@ -422,7 +495,6 @@ export function createKartVisualRig(
     bodyOrigin.add(thigh);
   }
 
-  // Driver Helmet
   const driverHeadGroup = new THREE.Group();
   driverHeadGroup.position.set(0, floorY + 0.55, 0.17);
   const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.135, 20, 16), primaryMat);
@@ -436,7 +508,7 @@ export function createKartVisualRig(
   driverHeadGroup.add(visor);
   bodyOrigin.add(driverHeadGroup);
 
-  // 4. Steering Column, Alcantara Racing Wheel, MyChron Dash & Gloved Hands/Forearms
+  // 4. KartKraft-Grade Steering Column, Flat-Bottom Two-Tone Wheel, MyChron Pod & Racing Gloves
   const column = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.42, 12), steelMat);
   column.position.set(0, floorY + 0.25, frontZ + 0.22);
   column.rotation.x = -0.82;
@@ -447,70 +519,158 @@ export function createKartVisualRig(
   steeringWheelGroup.rotation.x = -0.38;
   bodyOrigin.add(steeringWheelGroup);
 
-  const wheelRim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.135, 0.016, 12, 32),
-    new THREE.MeshStandardMaterial({
-      color: '#111827',
-      roughness: 0.72,
-      metalness: 0.15,
-      transparent: ghost,
-      opacity: ghost ? 0.35 : 1,
-    })
-  );
-  steeringWheelGroup.add(wheelRim);
+  const wheelDarkMat = new THREE.MeshStandardMaterial({
+    color: '#18181b',
+    roughness: 0.85,
+    metalness: 0.1,
+    transparent: ghost,
+    opacity: ghost ? 0.35 : 1,
+  });
+  const wheelGripAccentMat = new THREE.MeshStandardMaterial({
+    color: livery.primaryHex,
+    roughness: 0.65,
+    metalness: 0.1,
+    transparent: ghost,
+    opacity: ghost ? 0.35 : 1,
+  });
 
-  // Top center marker tape
-  const topTape = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.036, 0.036), accentMat);
-  topTape.position.set(0, 0.135, 0);
+  // Upper 220° dark perforated grip arc + lower colored sport grip arc (like 180026 & 180107!)
+  const upperArc = new THREE.Mesh(
+    new THREE.TorusGeometry(0.142, 0.018, 12, 28, Math.PI * 1.25),
+    wheelDarkMat
+  );
+  upperArc.rotation.z = -Math.PI * 0.125;
+  steeringWheelGroup.add(upperArc);
+
+  const lowerArc = new THREE.Mesh(
+    new THREE.TorusGeometry(0.142, 0.018, 12, 18, Math.PI * 0.75),
+    wheelGripAccentMat
+  );
+  lowerArc.rotation.z = Math.PI * 1.125;
+  steeringWheelGroup.add(lowerArc);
+
+  // Top center alignment stripe
+  const topTape = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.038, 0.04), accentMat);
+  topTape.position.set(0, 0.142, 0);
   steeringWheelGroup.add(topTape);
 
-  // Brushed hub spokes
-  steeringWheelGroup.add(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.026, 0.012), steelMat));
-  const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.12, 0.012), steelMat);
-  spokeV.position.set(0, -0.06, 0);
+  // Anodized 3-spoke center plate + hex bolts
+  const spokeMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.35, metalness: 0.85 });
+  const spokeH = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.036, 0.012), spokeMat);
+  spokeH.position.set(0, -0.015, 0);
+  steeringWheelGroup.add(spokeH);
+
+  const spokeV = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.14, 0.012), spokeMat);
+  spokeV.position.set(0, -0.075, 0);
   steeringWheelGroup.add(spokeV);
 
-  // MyChron-style Live Digital Steering Wheel Dash (CanvasTexture)
+  if (!ghost) {
+    // Hex bolts around steering hub
+    for (let b = 0; b < 6; b++) {
+      const ang = (b / 6) * Math.PI * 2;
+      const bolt = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.016, 6), steelMat);
+      bolt.rotation.x = Math.PI * 0.5;
+      bolt.position.set(Math.cos(ang) * 0.028, -0.025 + Math.sin(ang) * 0.028, 0.006);
+      steeringWheelGroup.add(bolt);
+    }
+  }
+
+  // Raised MyChron-5S Telemetry Pod with 8 glowing 3D Shift LEDs
   const dashCanvas = document.createElement('canvas');
   dashCanvas.width = 256;
-  dashCanvas.height = 160;
+  dashCanvas.height = 144;
   const dashCtx = dashCanvas.getContext('2d')!;
   const dashTex = new THREE.CanvasTexture(dashCanvas);
   dashTex.colorSpace = THREE.SRGBColorSpace;
+  const shiftLedMeshes: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; baseColor: string }> = [];
 
   if (!ghost) {
+    const podGroup = new THREE.Group();
+    podGroup.position.set(0, 0.056, 0.018);
+    steeringWheelGroup.add(podGroup);
+
     const dashHousing = new THREE.Mesh(
-      new THREE.BoxGeometry(0.115, 0.075, 0.018),
-      new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.4, metalness: 0.4 })
+      new THREE.BoxGeometry(0.126, 0.086, 0.022),
+      new THREE.MeshStandardMaterial({ color: '#0b0f17', roughness: 0.35, metalness: 0.45 })
     );
-    dashHousing.position.set(0, 0.035, 0.012);
-    steeringWheelGroup.add(dashHousing);
+    podGroup.add(dashHousing);
 
     const dashScreen = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.102, 0.064),
+      new THREE.PlaneGeometry(0.106, 0.060),
       new THREE.MeshBasicMaterial({ map: dashTex })
     );
-    dashScreen.position.set(0, 0.035, 0.022);
-    steeringWheelGroup.add(dashScreen);
+    dashScreen.position.set(0, -0.004, 0.012);
+    podGroup.add(dashScreen);
+
+    // 8 3D Glowing Shift LEDs along the top brow of the MyChron housing
+    for (let i = 0; i < 8; i++) {
+      const baseColor = i < 3 ? '#22c55e' : i < 6 ? '#f8fafc' : '#ef4444';
+      const ledMat = new THREE.MeshStandardMaterial({
+        color: '#1e293b',
+        emissive: baseColor,
+        emissiveIntensity: 0.0,
+      });
+      const led = new THREE.Mesh(new THREE.BoxGeometry(0.009, 0.006, 0.006), ledMat);
+      led.position.set(-0.042 + i * 0.012, 0.034, 0.011);
+      podGroup.add(led);
+      shiftLedMeshes.push({ mesh: led, mat: ledMat, baseColor });
+    }
   }
 
-  // Gloved hands & forearms gripping 9-and-3
-  const gloveMat = new THREE.MeshStandardMaterial({
-    color: livery.primaryHex,
-    roughness: 0.48,
+  // Detailed Racing Gloves & Dynamic Shoulder-to-Wrist Articulated Sleeves
+  const gloveBodyMat = new THREE.MeshStandardMaterial({
+    color: '#0f172a',
+    roughness: 0.7,
     transparent: ghost,
     opacity: ghost ? 0.3 : 1,
   });
-  for (const side of [-1, 1]) {
-    const glove = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.078, 0.056), gloveMat);
-    glove.position.set(side * 0.135, 0, 0.015);
-    steeringWheelGroup.add(glove);
+  const gloveTrimMat = new THREE.MeshStandardMaterial({
+    color: '#475569',
+    roughness: 0.72,
+    metalness: 0.1,
+    transparent: ghost,
+    opacity: ghost ? 0.3 : 1,
+  });
 
-    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.24, 10), suitMat);
-    forearm.rotation.x = Math.PI * 0.36;
-    forearm.rotation.z = side * -0.22;
-    forearm.position.set(side * 0.15, -0.05, 0.12);
-    steeringWheelGroup.add(forearm);
+  const forearmSpecs: Array<{
+    mesh: THREE.Mesh;
+    elbowBody: THREE.Vector3;
+    wristWheelLocal: THREE.Vector3;
+  }> = [];
+
+  for (const side of [-1, 1]) {
+    const gloveGrp = new THREE.Group();
+    gloveGrp.position.set(side * 0.142, -0.008, 0.008);
+    steeringWheelGroup.add(gloveGrp);
+
+    const palm = new THREE.Mesh(new THREE.BoxGeometry(0.044, 0.076, 0.052), gloveBodyMat);
+    gloveGrp.add(palm);
+
+    // Subtle matte carbon knuckle shield (no bloom blowout)
+    const knuckle = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.028, 0.01), gloveTrimMat);
+    knuckle.position.set(0, 0.004, 0.025);
+    gloveGrp.add(knuckle);
+
+    const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.034, 0.022), gloveBodyMat);
+    thumb.position.set(-side * 0.022, 0.024, -0.006);
+    thumb.rotation.z = side * 0.45;
+    gloveGrp.add(thumb);
+
+    // Wrist cuff ring aligned into sleeve direction
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.03, 0.022, 10), wheelGripAccentMat);
+    cuff.rotation.x = Math.PI * 0.42;
+    cuff.position.set(0, -0.042, 0.018);
+    gloveGrp.add(cuff);
+
+    // Separate articulated forearm sleeve in bodyOrigin space (connects lower elbow -> moving wrist)
+    const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.038, 1.0, 10), suitMat);
+    forearm.castShadow = !ghost;
+    bodyOrigin.add(forearm);
+    forearmSpecs.push({
+      mesh: forearm,
+      elbowBody: new THREE.Vector3(side * 0.22, floorY + 0.15, 0.13),
+      wristWheelLocal: new THREE.Vector3(side * 0.142, -0.048, 0.028),
+    });
   }
 
   // 5. Four Wheels
@@ -545,6 +705,9 @@ export function createKartVisualRig(
   bodyOrigin.add(wheelMeshRR);
 
   let lastDashDrawMs = 0;
+  const upVec = new THREE.Vector3(0, 1, 0);
+  const wristTmp = new THREE.Vector3();
+  const dirTmp = new THREE.Vector3();
 
   return {
     root,
@@ -562,6 +725,15 @@ export function createKartVisualRig(
     },
     updateFromTelemetry(tel: KartTelemetry, cfg: KartConfig, dash?: DashDisplayData) {
       steeringWheelGroup.rotation.z = -((tel.steerAngleDeg * Math.PI) / 180) * 1.35;
+      steeringWheelGroup.updateMatrix();
+      for (const spec of forearmSpecs) {
+        wristTmp.copy(spec.wristWheelLocal).applyMatrix4(steeringWheelGroup.matrix);
+        dirTmp.subVectors(wristTmp, spec.elbowBody);
+        const len = Math.max(0.08, dirTmp.length());
+        spec.mesh.position.copy(spec.elbowBody).addScaledVector(dirTmp, 0.5);
+        spec.mesh.scale.set(1, len, 1);
+        spec.mesh.quaternion.setFromUnitVectors(upVec, dirTmp.divideScalar(len));
+      }
 
       const [fl, fr, rl, rr] = tel.wheels;
       wheelPivotFL.rotation.y = -fl.steerAngleRad;
@@ -579,51 +751,42 @@ export function createKartVisualRig(
       wheelMeshRL.position.y = baseRY + (rl.normalLoadN > 15 ? rl.suspensionCompressionM - 0.008 : 0.018);
       wheelMeshRR.position.y = baseRY + (rr.normalLoadN > 15 ? rr.suspensionCompressionM - 0.008 : 0.018);
 
-      // Update steering wheel LCD dash at ~20 Hz
+      const rpmFrac = THREE.MathUtils.clamp(tel.rpm / Math.max(1, cfg.redlineRpm), 0, 1.05);
+      for (let i = 0; i < shiftLedMeshes.length; i++) {
+        const item = shiftLedMeshes[i]!;
+        const lit = rpmFrac >= (i + 1) / (shiftLedMeshes.length + 0.5);
+        item.mat.emissiveIntensity = lit ? 2.4 : 0.0;
+        item.mat.color.set(lit ? item.baseColor : '#1e293b');
+      }
+
       const now = performance.now();
       if (!ghost && now - lastDashDrawMs >= 45) {
         lastDashDrawMs = now;
-        dashCtx.fillStyle = '#09111f';
-        dashCtx.fillRect(0, 0, 256, 160);
+        dashCtx.fillStyle = '#0c1626';
+        dashCtx.fillRect(0, 0, 256, 144);
 
-        // 10 Shift LEDs across top
-        const rpmFrac = THREE.MathUtils.clamp(tel.rpm / Math.max(1, cfg.redlineRpm), 0, 1.05);
-        for (let i = 0; i < 10; i++) {
-          const lit = rpmFrac >= (i + 1) / 10.5;
-          dashCtx.fillStyle = lit
-            ? i < 4
-              ? '#22c55e'
-              : i < 7
-                ? '#f59e0b'
-                : '#ef4444'
-            : '#1e293b';
-          dashCtx.fillRect(14 + i * 23, 10, 18, 12);
-        }
-
-        // Speed & Gear
         dashCtx.fillStyle = '#f8fafc';
-        dashCtx.font = 'bold 54px monospace';
+        dashCtx.font = 'bold 58px monospace';
         dashCtx.textAlign = 'left';
-        dashCtx.fillText(Math.round(tel.speedKmh).toString().padStart(3, ' '), 14, 86);
+        dashCtx.fillText(Math.round(tel.speedKmh).toString().padStart(3, ' '), 12, 64);
 
         dashCtx.fillStyle = '#38bdf8';
-        dashCtx.font = 'bold 48px monospace';
+        dashCtx.font = 'bold 46px monospace';
         dashCtx.textAlign = 'right';
         const gearStr = cfg.drivetrainType === 'sequential' ? `G${tel.gear}` : 'DD';
-        dashCtx.fillText(gearStr, 242, 86);
+        dashCtx.fillText(gearStr, 242, 62);
 
-        // RPM & Lap / Delta
         dashCtx.fillStyle = '#94a3b8';
         dashCtx.font = 'bold 20px monospace';
         dashCtx.textAlign = 'left';
-        dashCtx.fillText(`${Math.round(tel.rpm)} RPM`, 16, 118);
+        dashCtx.fillText(`${Math.round(tel.rpm)} RPM`, 14, 98);
 
         if (dash) {
           dashCtx.fillStyle = '#e2e8f0';
-          dashCtx.fillText(dash.lapText, 16, 146);
+          dashCtx.fillText(dash.lapText, 14, 130);
           dashCtx.fillStyle = dash.deltaPositive ? '#f87171' : '#4ade80';
           dashCtx.textAlign = 'right';
-          dashCtx.fillText(dash.deltaText, 240, 146);
+          dashCtx.fillText(dash.deltaText, 242, 130);
         }
         dashTex.needsUpdate = true;
       }
