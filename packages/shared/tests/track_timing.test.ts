@@ -1,15 +1,21 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   AiKartDriver,
+  CHAMPIONSHIP_POINTS,
   FIXED_DT,
   GhostPlayer,
   GhostRecorder,
+  HARBOR_NIGHT,
   KART_CONFIGS,
   KartWorld,
+  NEON_WAREHOUSE,
   PHYSICS_VERSION,
+  RIDGELINE_RUN,
   RaceLapTimer,
   SUNRISE_CIRCUIT,
+  TRACK_LIST,
   initPhysics,
+  rankRacers,
   type KartInput,
 } from '../src/index.js';
 
@@ -158,5 +164,61 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
       expect(proj.sFrac).toBeGreaterThan(0.22);
       expect(Math.abs(proj.lateralOffsetM)).toBeLessThan(proj.widthM * 0.5 + 3.0);
     }
+  }, 20_000);
+
+  it('5. All 4 concept tracks build valid trimeshes and disambiguate Neon Warehouse overpass by yHint', () => {
+    expect(TRACK_LIST.length).toBe(4);
+    expect(NEON_WAREHOUSE.totalLengthM).toBeGreaterThan(500);
+    expect(HARBOR_NIGHT.totalLengthM).toBeGreaterThan(800);
+    expect(RIDGELINE_RUN.totalLengthM).toBeGreaterThan(900);
+
+    // Neon Warehouse crosses (0, 0) on both lower underpass (y=0) and upper bridge (y=3.9)
+    const under = NEON_WAREHOUSE.projectPoint(0, 0, 0.2);
+    const over = NEON_WAREHOUSE.projectPoint(0, 0, 4.1);
+    expect(under.sample.pos.y).toBeLessThan(0.8);
+    expect(over.sample.pos.y).toBeGreaterThan(3.0);
+    expect(Math.abs(under.sFrac - over.sFrac)).toBeGreaterThan(0.2);
+
+    // Every track settles a kart cleanly on grid slot 0
+    for (const track of TRACK_LIST) {
+      const mesh = track.buildCollisionTrimesh();
+      const kw = new KartWorld((x, y, z) => track.projectPoint(x, z, y).surface);
+      kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.2, 0.35);
+      const grid0 = track.getGridPose(0);
+      const cfg = KART_CONFIGS['rookie-rental'];
+      kw.addKart({
+        id: 'p1',
+        kartId: 'rookie-rental',
+        pos: { x: grid0.pos.x, y: grid0.pos.y + cfg.cogHeightM + 0.02, z: grid0.pos.z },
+        yawRad: grid0.yawRad,
+      });
+      for (let i = 0; i < 90; i++) {
+        kw.step({ p1: { throttle: 0, brake: 0.4, steer: 0, shiftUp: false, shiftDown: false } }, FIXED_DT);
+      }
+      const tel = kw.getKartTelemetry('p1')!;
+      expect(tel.wheels.every((w) => w.contact)).toBe(true);
+    }
+  }, 15_000);
+
+  it('6. Wet weather reduces asphalt grip and rankRacers computes Championship standings', () => {
+    const kw = new KartWorld();
+    kw.addStaticBox({ x: 300, y: 0.5, z: 300 }, { x: 0, y: -0.5, z: 0 }, 'asphalt');
+    kw.setWeather('wet');
+    const cfg = KART_CONFIGS['pro-shifter-kz'];
+    kw.addKart({ id: 'w1', kartId: 'pro-shifter-kz', pos: { x: 0, y: cfg.cogHeightM + 0.01, z: 0 } });
+    for (let i = 0; i < 60; i++) {
+      kw.step({ w1: { throttle: 0.2, brake: 0, steer: 0, shiftUp: false, shiftDown: false } }, FIXED_DT);
+    }
+    const tel = kw.getKartTelemetry('w1')!;
+    expect(['wet_asphalt', 'puddle']).toContain(tel.wheels[0].surface);
+
+    const ranked = rankRacers([
+      { id: 'b', name: 'Bot', isPlayer: false, kartId: 'pro-shifter-kz', lapNumber: 3, progressFrac: 0.9, raceStarted: true, finished: false, finishTimeMs: null, bestLapMs: 42000 },
+      { id: 'p', name: 'You', isPlayer: true, kartId: 'pro-shifter-kz', lapNumber: 4, progressFrac: 0.01, raceStarted: true, finished: true, finishTimeMs: 124500, bestLapMs: 41000 },
+    ]);
+    expect(ranked[0]!.id).toBe('p');
+    expect(ranked[0]!.place).toBe(1);
+    expect(ranked[0]!.pointsAwarded).toBe(CHAMPIONSHIP_POINTS[0]);
+    expect(ranked[1]!.pointsAwarded).toBe(CHAMPIONSHIP_POINTS[1]);
   });
 });

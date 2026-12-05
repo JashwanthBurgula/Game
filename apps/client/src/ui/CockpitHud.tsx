@@ -17,6 +17,7 @@ import type { NetStats } from '../net/clientNet.js';
 import {
   IconCamera,
   IconGauge,
+  IconMenu,
   IconNetwork,
   IconReset,
   IconSound,
@@ -27,12 +28,13 @@ import {
 import { Minimap } from './Minimap.js';
 
 export type CameraMode = 'driver' | 'chase' | 'orbit';
-export type VenueMode = 'quick-race' | 'time-trial' | 'proving-ground';
+export type VenueMode = 'quick-race' | 'time-trial' | 'free-practice' | 'proving-ground';
 export type QualityPreset = 'high' | 'medium';
 
 interface CockpitHudProps {
   venue: VenueMode;
   track: CompiledTrack;
+  targetLaps: number;
   playerPos: Vec3;
   ghostPos: Vec3 | null;
   remotePositions: Vec3[];
@@ -71,6 +73,7 @@ interface CockpitHudProps {
   onSelectKart: (id: KartClassId) => void;
   onCycleCamera: () => void;
   onReset: () => void;
+  onOpenHub: () => void;
 }
 
 function sectorColorHex(s: SectorStatus): string {
@@ -83,6 +86,7 @@ function sectorColorHex(s: SectorStatus): string {
 export const CockpitHud: React.FC<CockpitHudProps> = ({
   venue,
   track,
+  targetLaps,
   playerPos,
   ghostPos,
   remotePositions,
@@ -121,6 +125,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onSelectKart,
   onCycleCamera,
   onReset,
+  onOpenHub,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const cfg = KART_CONFIGS[kartId];
@@ -170,10 +175,15 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
           }}
         >
+          <button onClick={onOpenHub} style={iconBtnStyle(false)} title="Race Hub, Tracks, Garage & Multiplayer">
+            <IconMenu size={14} color="#38bdf8" />
+            <span>HUB</span>
+          </button>
+
           <button
             onClick={() => setMenuOpen((o) => !o)}
             style={iconBtnStyle(menuOpen)}
-            title="Kart, Track, AI & Multiplayer Menu"
+            title="Quick Switcher"
           >
             <IconSteeringWheel size={16} color="#38bdf8" />
             <span>{cfg.name}</span>
@@ -426,7 +436,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
                 <span style={{ color: '#38bdf8', fontWeight: 800 }}>
-                  {totalRacers > 1 ? `POS ${racePos}/${totalRacers} · ` : ''}LAP {lapTiming.lapNumber}
+                  {totalRacers > 1 ? `POS ${racePos}/${totalRacers} · ` : ''}LAP {Math.min(lapTiming.lapNumber, targetLaps)}
+                  {venue === 'quick-race' || netStats.connected ? `/${targetLaps}` : ''}
                 </span>
                 {!lapTiming.lapValid && (
                   <span style={{ color: '#f87171', fontSize: 9.5, fontWeight: 700 }}>OFF-TRACK</span>

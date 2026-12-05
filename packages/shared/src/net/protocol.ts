@@ -1,11 +1,43 @@
 import type { KartClassId } from '../karts/configs.js';
 import { clamp, type Quat, type Vec3 } from '../math/types.js';
-import type { KartInput, KartSnapshotState } from '../physics/vehicle.js';
+import type { KartInput, KartSnapshotState, WeatherCondition } from '../physics/vehicle.js';
+import type { TrackId } from '../tracks/registry.js';
 
 export const PROTOCOL_VERSION = 1;
 export const SERVER_TICK_HZ = 60;
 export const SERVER_SUBSTEPS_PER_TICK = 2; // 2 * 120 Hz = 60 Hz
 export const SNAPSHOT_RATE_HZ = 25;
+
+export type RoomTrackId = TrackId | 'proving-ground';
+export type TimeOfDay = 'sunrise' | 'noon' | 'sunset' | 'night';
+
+export interface LobbyPlayerInfo {
+  id: string;
+  name: string;
+  kartId: KartClassId;
+  ready: boolean;
+  isHost: boolean;
+  connected: boolean;
+  slotIndex: number;
+}
+
+export interface RoomSettings {
+  trackId: RoomTrackId;
+  laps: number;
+  weather: WeatherCondition;
+  timeOfDay: TimeOfDay;
+  botsFillEmpty: boolean;
+}
+
+export interface RaceResultRow {
+  id: string;
+  name: string;
+  isBot: boolean;
+  kartId: KartClassId;
+  place: number;
+  finishTimeMs: number | null;
+  bestLapMs: number | null;
+}
 
 export interface QuantizedKartState {
   id: string;
@@ -52,11 +84,29 @@ export interface ClientJoinMsg {
   protocolVersion: number;
   physicsVersion: string;
   roomId?: string;
-  trackId?: 'sunrise-circuit' | 'proving-ground';
+  trackId?: RoomTrackId;
   name: string;
   kartId: KartClassId;
+  sessionToken?: string;
+  lobbyMode?: boolean;
   netemRttMs?: number;
   netemLossPct?: number;
+}
+
+export interface ClientLobbyUpdateMsg {
+  type: 'lobby_update';
+  ready?: boolean;
+  kartId?: KartClassId;
+  name?: string;
+  settings?: Partial<RoomSettings>;
+}
+
+export interface ClientStartRaceMsg {
+  type: 'start_race';
+}
+
+export interface ClientRematchMsg {
+  type: 'rematch';
 }
 
 export interface ClientInputMsg {
@@ -82,25 +132,48 @@ export interface ClientPingMsg {
   clientTimeMs: number;
 }
 
-export type ClientToServerMsg = ClientJoinMsg | ClientInputMsg | ClientPingMsg;
+export type ClientToServerMsg =
+  | ClientJoinMsg
+  | ClientLobbyUpdateMsg
+  | ClientStartRaceMsg
+  | ClientRematchMsg
+  | ClientInputMsg
+  | ClientPingMsg;
 
 export interface ServerWelcomeMsg {
   type: 'welcome';
   protocolVersion: number;
   physicsVersion: string;
   playerId: string;
+  sessionToken: string;
   roomId: string;
-  trackId: 'sunrise-circuit' | 'proving-ground';
+  trackId: RoomTrackId;
   serverTick: number;
   kartId: KartClassId;
   spawnPos: Vec3;
   spawnYawRad: number;
+  isHost: boolean;
+  phase: 'lobby' | 'countdown' | 'racing' | 'results';
+  settings: RoomSettings;
+}
+
+export interface ServerRoomStateMsg {
+  type: 'room_state';
+  roomId: string;
+  phase: 'lobby' | 'countdown' | 'racing' | 'results';
+  countdownSec: number;
+  hostId: string;
+  settings: RoomSettings;
+  players: LobbyPlayerInfo[];
+  results: RaceResultRow[];
 }
 
 export interface ServerSnapshotMsg {
   type: 'snapshot';
   serverTick: number;
   serverTimeMs: number;
+  phase: 'lobby' | 'countdown' | 'racing' | 'results';
+  countdownSec: number;
   ackSeqs: Record<string, number>;
   karts: QuantizedKartState[];
 }
@@ -119,6 +192,7 @@ export interface ServerErrorMsg {
 
 export type ServerToClientMsg =
   | ServerWelcomeMsg
+  | ServerRoomStateMsg
   | ServerSnapshotMsg
   | ServerPongMsg
   | ServerErrorMsg;

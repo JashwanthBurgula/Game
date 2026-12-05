@@ -235,14 +235,15 @@ export class CompiledTrack {
     return f >= start || f <= end;
   }
 
-  public projectPoint(x: number, z: number): TrackProjection {
+  public projectPoint(x: number, z: number, yHint?: number): TrackProjection {
     let bestIdx = 0;
     let bestDistSq = Infinity;
     for (let i = 0; i < this.samples.length; i++) {
       const p = this.samples[i]!.pos;
       const dx = x - p.x;
       const dz = z - p.z;
-      const d2 = dx * dx + dz * dz;
+      const dyPenalty = yHint !== undefined ? (yHint - 0.19 - p.y) * 5.5 : 0;
+      const d2 = dx * dx + dz * dz + dyPenalty * dyPenalty;
       if (d2 < bestDistSq) {
         bestDistSq = d2;
         bestIdx = i;

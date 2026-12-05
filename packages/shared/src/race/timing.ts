@@ -78,11 +78,12 @@ export class RaceLapTimer {
     x: number,
     z: number,
     dtS: number,
-    onCompletedLap?: (lapMs: number, valid: boolean) => void
+    onCompletedLap?: (lapMs: number, valid: boolean) => void,
+    yHint?: number
   ): void {
     const dtMs = dtS * 1000;
     this.simTimeMs += dtMs;
-    const proj = this.track.projectPoint(x, z);
+    const proj = this.track.projectPoint(x, z, yHint);
 
     if (!this.initializedPos) {
       this.initializedPos = true;

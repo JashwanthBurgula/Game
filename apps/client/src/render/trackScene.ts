@@ -1,6 +1,10 @@
 import * as THREE from 'three';
-import { add3, scale3, type CompiledTrack } from '@apex/shared';
+import { add3, scale3, type CompiledTrack, type WeatherCondition } from '@apex/shared';
 import { createProvingTextures } from './textures.js';
+
+export interface TrackSceneOptions {
+  weather?: WeatherCondition;
+}
 
 export interface TrackSceneHandle {
   group: THREE.Group;
@@ -275,7 +279,14 @@ function buildVerticalWallGeometry(
   return geo;
 }
 
-export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): TrackSceneHandle {
+export function buildTrackScene(
+  scene: THREE.Scene,
+  track: CompiledTrack,
+  options?: TrackSceneOptions
+): TrackSceneHandle {
+  const weather: WeatherCondition = options?.weather ?? 'dry';
+  const theme = track.def.theme;
+  const isIndoor = theme === 'warehouse';
   const group = new THREE.Group();
   scene.add(group);
 
@@ -285,49 +296,93 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
   tex.grassMap.repeat.set(45, 45);
   tex.kerbMap.repeat.set(1, 1);
 
-  // Golden-hour Motorsport Sky & Atmospheric Fog
-  scene.background = new THREE.Color('#7dd3fc');
-  scene.fog = new THREE.Fog('#fed7aa', 130, 440);
+  // Theme & Weather-Calibrated Sky / Atmospheric Fog
+  const bgHex = isIndoor
+    ? '#0b101b'
+    : weather === 'wet'
+      ? '#64748b'
+      : theme === 'harbor'
+        ? '#1e293b'
+        : theme === 'ridgeline'
+          ? '#60a5fa'
+          : '#7dd3fc';
+  const fogHex = isIndoor
+    ? '#0f172a'
+    : weather === 'wet'
+      ? '#94a3b8'
+      : theme === 'harbor'
+        ? '#f97316'
+        : theme === 'ridgeline'
+          ? '#bbf7d0'
+          : '#fed7aa';
 
-  const skyGeo = new THREE.SphereGeometry(500, 28, 18);
-  const skyMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthWrite: false,
-    uniforms: {
-      topColor: { value: new THREE.Color('#1d4ed8') },
-      horizonColor: { value: new THREE.Color('#fde68a') },
-      sunDir: { value: new THREE.Vector3(0.55, 0.34, 0.65).normalize() },
-    },
-    vertexShader: `
-      varying vec3 vWorldPos;
-      void main() {
-        vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
-        gl_Position = projectionMatrix * viewMatrix * wp;
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 topColor;
-      uniform vec3 horizonColor;
-      uniform vec3 sunDir;
-      varying vec3 vWorldPos;
-      void main() {
-        vec3 dir = normalize(vWorldPos);
-        float t = pow(max(dir.y, 0.0), 0.50);
-        vec3 col = mix(horizonColor, topColor, t);
-        float sunDisk = pow(max(dot(dir, sunDir), 0.0), 120.0);
-        float sunGlow = pow(max(dot(dir, sunDir), 0.0), 16.0);
-        col += vec3(1.0, 0.92, 0.72) * sunGlow * 0.65 + vec3(1.0, 0.98, 0.9) * sunDisk * 2.5;
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-  group.add(new THREE.Mesh(skyGeo, skyMat));
+  scene.background = new THREE.Color(bgHex);
+  scene.fog = new THREE.Fog(fogHex, isIndoor ? 70 : 125, isIndoor ? 260 : 440);
 
-  const hemi = new THREE.HemisphereLight('#fef3c7', '#334155', 0.95);
+  if (!isIndoor) {
+    const topCol =
+      weather === 'wet'
+        ? '#334155'
+        : theme === 'harbor'
+          ? '#0f172a'
+          : theme === 'ridgeline'
+            ? '#0369a1'
+            : '#1d4ed8';
+    const horCol =
+      weather === 'wet'
+        ? '#94a3b8'
+        : theme === 'harbor'
+          ? '#fb923c'
+          : theme === 'ridgeline'
+            ? '#a7f3d0'
+            : '#fde68a';
+    const skyGeo = new THREE.SphereGeometry(500, 28, 18);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      uniforms: {
+        topColor: { value: new THREE.Color(topCol) },
+        horizonColor: { value: new THREE.Color(horCol) },
+        sunDir: { value: new THREE.Vector3(0.55, theme === 'harbor' ? 0.16 : 0.34, 0.65).normalize() },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 topColor;
+        uniform vec3 horizonColor;
+        uniform vec3 sunDir;
+        varying vec3 vWorldPos;
+        void main() {
+          vec3 dir = normalize(vWorldPos);
+          float t = pow(max(dir.y, 0.0), 0.50);
+          vec3 col = mix(horizonColor, topColor, t);
+          float sunDisk = pow(max(dot(dir, sunDir), 0.0), 120.0);
+          float sunGlow = pow(max(dot(dir, sunDir), 0.0), 16.0);
+          col += vec3(1.0, 0.92, 0.72) * sunGlow * 0.65 + vec3(1.0, 0.98, 0.9) * sunDisk * 2.5;
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+    });
+    group.add(new THREE.Mesh(skyGeo, skyMat));
+  }
+
+  const hemi = new THREE.HemisphereLight(
+    isIndoor ? '#bae6fd' : '#fef3c7',
+    isIndoor ? '#1e293b' : '#334155',
+    isIndoor ? 1.05 : 0.95
+  );
   group.add(hemi);
 
-  const sunLight = new THREE.DirectionalLight('#fff2d6', 2.7);
+  const sunLight = new THREE.DirectionalLight(
+    isIndoor ? '#e0f2fe' : theme === 'harbor' ? '#fdba74' : '#fff2d6',
+    isIndoor ? 1.85 : weather === 'wet' ? 1.9 : 2.7
+  );
   sunLight.position.set(55, 72, 45);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(2048, 2048);
@@ -341,31 +396,89 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
   group.add(sunLight);
   group.add(sunLight.target);
 
-  // 1. Lush Surrounding Grass Field & Rolling Hills Silhouette
+  // 1. Biome Surrounding Floor (Indoor Concrete / Bay Water + Grass / Forest Hills)
   const terrainGeo = new THREE.PlaneGeometry(980, 980);
   terrainGeo.rotateX(-Math.PI * 0.5);
-  const terrainMat = new THREE.MeshStandardMaterial({
-    map: tex.grassMap,
-    roughness: 0.94,
-    metalness: 0.02,
-  });
+  const terrainMat = isIndoor
+    ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.15 })
+    : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.94, metalness: 0.02 });
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
-  terrain.position.set(60, -0.22, 10);
+  terrain.position.set(60, isIndoor ? -0.08 : theme === 'ridgeline' ? -2.2 : -0.22, 10);
   terrain.receiveShadow = true;
   group.add(terrain);
 
-  // Distant green hills on horizon
-  const hillMat = new THREE.MeshStandardMaterial({ color: '#1e4620', roughness: 0.95 });
-  for (let h = 0; h < 14; h++) {
-    const ang = (h / 14) * Math.PI * 2;
-    const dist = 280 + (h % 3) * 45;
-    const hill = new THREE.Mesh(new THREE.SphereGeometry(55 + (h % 4) * 14, 16, 10), hillMat);
-    hill.scale.set(1.8, 0.35, 1.4);
-    hill.position.set(55 + Math.cos(ang) * dist, -4, 15 + Math.sin(ang) * dist);
-    group.add(hill);
+  if (theme === 'harbor') {
+    const waterGeo = new THREE.PlaneGeometry(360, 720);
+    waterGeo.rotateX(-Math.PI * 0.5);
+    const water = new THREE.Mesh(
+      waterGeo,
+      new THREE.MeshStandardMaterial({
+        color: '#0c4a6e',
+        roughness: 0.12,
+        metalness: 0.72,
+      })
+    );
+    water.position.set(-196, -0.35, 10);
+    group.add(water);
   }
 
-  // 2. Emerald-Green Painted Asphalt Runoff Aprons (like Screenshot 175957!)
+  if (isIndoor) {
+    // Indoor Warehouse Ceiling Truss + Glowing Neon Light Bars + Overpass Bridge Supports
+    const roofMat = new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.75, metalness: 0.5 });
+    const roof = new THREE.Mesh(new THREE.PlaneGeometry(320, 320), roofMat);
+    roof.rotation.x = Math.PI * 0.5;
+    roof.position.set(0, 18.5, 10);
+    group.add(roof);
+
+    const trussMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.5, metalness: 0.7 });
+    const neonCyanMat = new THREE.MeshStandardMaterial({
+      color: '#38bdf8',
+      emissive: '#38bdf8',
+      emissiveIntensity: 2.2,
+    });
+    const neonPinkMat = new THREE.MeshStandardMaterial({
+      color: '#e879f9',
+      emissive: '#e879f9',
+      emissiveIntensity: 2.0,
+    });
+    for (let z = -90; z <= 110; z += 28) {
+      const beam = new THREE.Mesh(new THREE.BoxGeometry(220, 0.7, 0.9), trussMat);
+      beam.position.set(0, 16.5, z);
+      group.add(beam);
+      const lamp = new THREE.Mesh(
+        new THREE.BoxGeometry(44, 0.25, 0.5),
+        z % 56 === 0 ? neonCyanMat : neonPinkMat
+      );
+      lamp.position.set(0, 15.9, z);
+      group.add(lamp);
+    }
+
+    // Bridge structural support columns beside the underpass road shoulders (cleared outside track)
+    for (const bx of [-7.8, 7.8]) {
+      for (const bz of [-6.8, 6.8]) {
+        const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.85, 0.9), trussMat);
+        pillar.position.set(bx, 1.9, bz);
+        pillar.castShadow = true;
+        group.add(pillar);
+      }
+    }
+  } else {
+    // Distant hills silhouette for outdoor venues
+    const hillMat = new THREE.MeshStandardMaterial({
+      color: theme === 'ridgeline' ? '#14532d' : '#1e4620',
+      roughness: 0.95,
+    });
+    for (let h = 0; h < 14; h++) {
+      const ang = (h / 14) * Math.PI * 2;
+      const dist = 280 + (h % 3) * 45;
+      const hill = new THREE.Mesh(new THREE.SphereGeometry(55 + (h % 4) * 14, 14, 10), hillMat);
+      hill.scale.set(1.8, theme === 'ridgeline' ? 0.55 : 0.35, 1.4);
+      hill.position.set(55 + Math.cos(ang) * dist, -4, 15 + Math.sin(ang) * dist);
+      group.add(hill);
+    }
+  }
+
+  // 2. Painted Asphalt Runoff Aprons (Biome themed!)
   const greenApronGeo = buildRibbonGeometry(
     track,
     (i) => {
@@ -376,15 +489,22 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
     120
   );
   const greenApronMat = new THREE.MeshStandardMaterial({
-    color: '#0f9d58',
-    roughness: 0.72,
-    metalness: 0.05,
+    color:
+      theme === 'warehouse'
+        ? '#0284c7'
+        : theme === 'harbor'
+          ? '#0e7490'
+          : theme === 'ridgeline'
+            ? '#15803d'
+            : '#0f9d58',
+    roughness: weather === 'wet' ? 0.35 : 0.72,
+    metalness: 0.08,
   });
   const greenApronMesh = new THREE.Mesh(greenApronGeo, greenApronMat);
   greenApronMesh.receiveShadow = true;
   group.add(greenApronMesh);
 
-  // Outer grass/gravel runoff ribbon
+  // Outer shoulder runoff ribbon
   const runoffGeo = buildRibbonGeometry(
     track,
     (i) => {
@@ -396,7 +516,9 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
   );
   const runoffMesh = new THREE.Mesh(
     runoffGeo,
-    new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 })
+    isIndoor
+      ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.7 })
+      : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 })
   );
   runoffMesh.receiveShadow = true;
   group.add(runoffMesh);
@@ -417,8 +539,9 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
       map: tex.asphaltMap,
       bumpMap: tex.asphaltBump,
       bumpScale: 0.018,
-      roughness: 0.72,
-      metalness: 0.07,
+      color: weather === 'wet' ? '#94a3b8' : '#ffffff',
+      roughness: weather === 'wet' ? 0.24 : weather === 'damp' ? 0.46 : 0.72,
+      metalness: weather === 'wet' ? 0.26 : 0.07,
     })
   );
   roadMesh.receiveShadow = true;
@@ -697,7 +820,7 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
   const banner = new THREE.Mesh(
     new THREE.BoxGeometry(halfSpan * 2 + 0.6, 1.25, 0.5),
     new THREE.MeshStandardMaterial({
-      map: makeBannerTexture('SUNRISE GP CIRCUIT', '#090d16', '#f8fafc'),
+      map: makeBannerTexture(track.def.name.toUpperCase(), '#090d16', '#f8fafc'),
       roughness: 0.35,
     })
   );
@@ -838,64 +961,68 @@ export function buildTrackScene(scene: THREE.Scene, track: CompiledTrack): Track
   addBrakeBoards(0.14);
   addBrakeBoards(0.70);
 
-  // 14. Multi-Canopy Organic Trees surrounding the venue
-  const treeCount = 96;
-  const trunkGeo = new THREE.CylinderGeometry(0.24, 0.36, 3.0, 6);
-  const canopyGeo = new THREE.IcosahedronGeometry(2.2, 0);
-  const trunks = new THREE.InstancedMesh(
-    trunkGeo,
-    new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 }),
-    treeCount
-  );
-  const crownsA = new THREE.InstancedMesh(
-    canopyGeo,
-    new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.82 }),
-    treeCount
-  );
-  const crownsB = new THREE.InstancedMesh(
-    canopyGeo,
-    new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.85 }),
-    treeCount
-  );
-  let tPlaced = 0;
-  let seed = 4242;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const dummy = new THREE.Object3D();
-  for (let attempt = 0; attempt < 1100 && tPlaced < treeCount; attempt++) {
-    const tx = -90 + rand() * 310;
-    const tz = -210 + rand() * 430;
-    const proj = track.projectPoint(tx, tz);
-    if (Math.abs(proj.lateralOffsetM) > proj.widthM * 0.5 + 15) {
-      const sc = 0.85 + rand() * 0.75;
-      dummy.position.set(tx, 1.4 * sc - 0.15, tz);
-      dummy.scale.setScalar(sc);
-      dummy.updateMatrix();
-      trunks.setMatrixAt(tPlaced, dummy.matrix);
+  // 14. Multi-Canopy Organic Trees surrounding outdoor venues (placed outside barriers)
+  if (!isIndoor) {
+    const treeCount = theme === 'ridgeline' ? 140 : 96;
+    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.36, 3.0, 6);
+    const canopyGeo = new THREE.IcosahedronGeometry(2.2, 0);
+    const trunks = new THREE.InstancedMesh(
+      trunkGeo,
+      new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 }),
+      treeCount
+    );
+    const crownsA = new THREE.InstancedMesh(
+      canopyGeo,
+      new THREE.MeshStandardMaterial({ color: theme === 'ridgeline' ? '#14532d' : '#15803d', roughness: 0.82 }),
+      treeCount
+    );
+    const crownsB = new THREE.InstancedMesh(
+      canopyGeo,
+      new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.85 }),
+      treeCount
+    );
+    let tPlaced = 0;
+    let seed = 4242;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const dummy = new THREE.Object3D();
+    const minForestX = theme === 'harbor' ? -4 : -90;
+    for (let attempt = 0; attempt < 1400 && tPlaced < treeCount; attempt++) {
+      const tx = minForestX + rand() * 310;
+      const tz = -210 + rand() * 430;
+      const proj = track.projectPoint(tx, tz);
+      if (Math.abs(proj.lateralOffsetM) > proj.widthM * 0.5 + 15) {
+        const sc = 0.85 + rand() * 0.75;
+        const groundY = theme === 'ridgeline' ? Math.max(-1.8, proj.sample.pos.y - 0.6) : -0.15;
+        dummy.position.set(tx, groundY + 1.4 * sc, tz);
+        dummy.scale.setScalar(sc);
+        dummy.updateMatrix();
+        trunks.setMatrixAt(tPlaced, dummy.matrix);
 
-      dummy.position.set(tx, 3.8 * sc - 0.15, tz);
-      dummy.scale.set(sc * 1.1, sc * 1.25, sc * 1.1);
-      dummy.updateMatrix();
-      crownsA.setMatrixAt(tPlaced, dummy.matrix);
+        dummy.position.set(tx, groundY + 3.8 * sc, tz);
+        dummy.scale.set(sc * 1.1, sc * 1.25, sc * 1.1);
+        dummy.updateMatrix();
+        crownsA.setMatrixAt(tPlaced, dummy.matrix);
 
-      dummy.position.set(tx + 0.9 * sc, 4.9 * sc - 0.15, tz - 0.6 * sc);
-      dummy.scale.setScalar(sc * 0.8);
-      dummy.updateMatrix();
-      crownsB.setMatrixAt(tPlaced, dummy.matrix);
-      tPlaced++;
+        dummy.position.set(tx + 0.9 * sc, groundY + 4.9 * sc, tz - 0.6 * sc);
+        dummy.scale.setScalar(sc * 0.8);
+        dummy.updateMatrix();
+        crownsB.setMatrixAt(tPlaced, dummy.matrix);
+        tPlaced++;
+      }
     }
+    trunks.count = tPlaced;
+    crownsA.count = tPlaced;
+    crownsB.count = tPlaced;
+    trunks.castShadow = true;
+    crownsA.castShadow = true;
+    crownsB.castShadow = true;
+    group.add(trunks);
+    group.add(crownsA);
+    group.add(crownsB);
   }
-  trunks.count = tPlaced;
-  crownsA.count = tPlaced;
-  crownsB.count = tPlaced;
-  trunks.castShadow = true;
-  crownsA.castShadow = true;
-  crownsB.castShadow = true;
-  group.add(trunks);
-  group.add(crownsA);
-  group.add(crownsB);
 
   return {
     group,

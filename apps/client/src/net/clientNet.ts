@@ -7,6 +7,9 @@ import {
   type InterpolatedRemoteKart,
   type KartClassId,
   type KartInput,
+  type RoomSettings,
+  type RoomTrackId,
+  type ServerRoomStateMsg,
   type ServerToClientMsg,
   type ServerWelcomeMsg,
   type UnpackedKartState,
@@ -26,6 +29,7 @@ export class GameNetClient {
   private pingTimer: number | null = null;
   public readonly interpolator = new RemoteKartInterpolator();
   public welcome: ServerWelcomeMsg | null = null;
+  public roomState: ServerRoomStateMsg | null = null;
   public stats: NetStats = {
     connected: false,
     roomId: '',
@@ -36,28 +40,43 @@ export class GameNetClient {
   };
 
   private onWelcomeCb?: (w: ServerWelcomeMsg) => void;
+  private onRoomStateCb?: (r: ServerRoomStateMsg) => void;
+  private onSnapshotMetaCb?: (phase: 'lobby' | 'countdown' | 'racing' | 'results', countdownSec: number) => void;
   private onReconcileCb?: (ackSeq: number, mine: UnpackedKartState) => void;
   private recentInputs: Array<{ seq: number } & KartInput> = [];
+
+  private getTokenStorageKey(roomId: string): string {
+    return `apex_kart_session_${roomId}`;
+  }
 
   public connect(opts: {
     url: string;
     roomId: string;
-    trackId: 'sunrise-circuit' | 'proving-ground';
+    trackId: RoomTrackId;
     name: string;
     kartId: KartClassId;
+    lobbyMode?: boolean;
     netemRttMs?: number;
     netemLossPct?: number;
     onWelcome: (w: ServerWelcomeMsg) => void;
+    onRoomState?: (r: ServerRoomStateMsg) => void;
+    onSnapshotMeta?: (phase: 'lobby' | 'countdown' | 'racing' | 'results', countdownSec: number) => void;
     onReconcile: (ackSeq: number, mine: UnpackedKartState) => void;
   }): void {
     this.disconnect();
     this.onWelcomeCb = opts.onWelcome;
+    this.onRoomStateCb = opts.onRoomState;
+    this.onSnapshotMetaCb = opts.onSnapshotMeta;
     this.onReconcileCb = opts.onReconcile;
 
     const ws = new WebSocket(opts.url);
     this.ws = ws;
 
     ws.onopen = () => {
+      const savedToken =
+        opts.roomId && typeof sessionStorage !== 'undefined'
+          ? (sessionStorage.getItem(this.getTokenStorageKey(opts.roomId.toUpperCase())) ?? undefined)
+          : undefined;
       const joinMsg: ClientToServerMsg = {
         type: 'join',
         protocolVersion: PROTOCOL_VERSION,
@@ -66,6 +85,8 @@ export class GameNetClient {
         trackId: opts.trackId,
         name: opts.name,
         kartId: opts.kartId,
+        sessionToken: savedToken,
+        lobbyMode: opts.lobbyMode ?? false,
         netemRttMs: opts.netemRttMs ?? 0,
         netemLossPct: opts.netemLossPct ?? 0,
       };
@@ -97,7 +118,16 @@ export class GameNetClient {
         this.stats.roomId = msg.roomId;
         this.stats.playerId = msg.playerId;
         this.stats.lastError = null;
+        if (typeof sessionStorage !== 'undefined' && msg.sessionToken) {
+          sessionStorage.setItem(this.getTokenStorageKey(msg.roomId), msg.sessionToken);
+        }
         this.onWelcomeCb?.(msg);
+        return;
+      }
+
+      if (msg.type === 'room_state') {
+        this.roomState = msg;
+        this.onRoomStateCb?.(msg);
         return;
       }
 
@@ -108,6 +138,7 @@ export class GameNetClient {
       }
 
       if (msg.type === 'snapshot' && this.welcome) {
+        this.onSnapshotMetaCb?.(msg.phase, msg.countdownSec);
         const unpacked = msg.karts.map(unpackKartState);
         const myId = this.welcome.playerId;
         const mine = unpacked.find((k) => k.id === myId);
@@ -130,6 +161,26 @@ export class GameNetClient {
     ws.onerror = () => {
       this.stats.lastError = 'WebSocket connection failed';
     };
+  }
+
+  public sendLobbyUpdate(update: {
+    ready?: boolean;
+    kartId?: KartClassId;
+    name?: string;
+    settings?: Partial<RoomSettings>;
+  }): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'lobby_update', ...update }));
+  }
+
+  public sendStartRace(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'start_race' }));
+  }
+
+  public sendRematch(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: 'rematch' }));
   }
 
   public sendInput(seq: number, input: KartInput): void {
@@ -165,6 +216,7 @@ export class GameNetClient {
       this.ws = null;
     }
     this.welcome = null;
+    this.roomState = null;
     this.stats.connected = false;
     this.stats.remoteCount = 0;
   }

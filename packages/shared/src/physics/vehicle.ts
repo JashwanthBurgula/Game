@@ -87,6 +87,8 @@ export interface KartSnapshotState {
   prevShiftDown: boolean;
 }
 
+export type WeatherCondition = 'dry' | 'damp' | 'wet';
+
 export type SurfaceQueryFn = (x: number, y: number, z: number, colliderHandle: number) => SurfaceType;
 
 let rapierInitPromise: Promise<void> | null = null;
@@ -135,6 +137,7 @@ export class KartWorld {
   private readonly karts = new Map<string, InternalKart>();
   private readonly colliderSurfaces = new Map<number, SurfaceType>();
   private surfaceQuery?: SurfaceQueryFn;
+  public weather: WeatherCondition = 'dry';
   public simTimeS = 0;
 
   constructor(surfaceQuery?: SurfaceQueryFn) {
@@ -145,6 +148,16 @@ export class KartWorld {
 
   public setSurfaceQuery(fn: SurfaceQueryFn): void {
     this.surfaceQuery = fn;
+  }
+
+  public setWeather(weather: WeatherCondition): void {
+    this.weather = weather;
+  }
+
+  public updateKartTuning(id: string, partial: Partial<KartTuning>): void {
+    const k = this.karts.get(id);
+    if (!k) return;
+    k.tuning = { ...k.config.defaultTuning, ...k.tuning, ...partial };
   }
 
   public addStaticBox(
@@ -909,10 +922,18 @@ export class KartWorld {
   }
 
   private resolveSurface(point: Vec3, colliderHandle: number): SurfaceType {
-    if (this.surfaceQuery) {
-      return this.surfaceQuery(point.x, point.y, point.z, colliderHandle);
+    const base = this.surfaceQuery
+      ? this.surfaceQuery(point.x, point.y, point.z, colliderHandle)
+      : (this.colliderSurfaces.get(colliderHandle) ?? 'asphalt');
+    if (this.weather === 'wet' && (base === 'asphalt' || base === 'painted_line')) {
+      const puddleNoise = Math.sin(point.x * 0.27) * Math.cos(point.z * 0.23);
+      return puddleNoise > 0.78 ? 'puddle' : 'wet_asphalt';
     }
-    return this.colliderSurfaces.get(colliderHandle) ?? 'asphalt';
+    if (this.weather === 'damp' && base === 'asphalt') {
+      const dampPatch = Math.sin(point.x * 0.19 + point.z * 0.17);
+      return dampPatch > 0.55 ? 'wet_asphalt' : 'asphalt';
+    }
+    return base;
   }
 
   private emptyWheel(name: 'FL' | 'FR' | 'RL' | 'RR', tempC: number): WheelTelemetry {

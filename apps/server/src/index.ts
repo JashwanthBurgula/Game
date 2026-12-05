@@ -1,24 +1,37 @@
 import http from 'node:http';
+import crypto from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  AiKartDriver,
   FIXED_DT,
   KART_CONFIGS,
   KartWorld,
   PHYSICS_VERSION,
   PROTOCOL_VERSION,
+  RaceLapTimer,
   SNAPSHOT_RATE_HZ,
-  SUNRISE_CIRCUIT,
+  TRACKS_BY_ID,
+  getTrackById,
   initPhysics,
   packKartState,
+  rankRacers,
   sanitizeKartInput,
+  type AiKartPerception,
   type ClientToServerMsg,
   type KartClassId,
   type KartInput,
+  type LobbyPlayerInfo,
+  type RaceResultRow,
+  type RoomSettings,
+  type RoomTrackId,
+  type ServerRoomStateMsg,
   type ServerToClientMsg,
+  type TrackId,
 } from '@apex/shared';
 
 const PORT = Number(process.env.PORT ?? 3001);
 const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const RECONNECT_GRACE_MS = 30_000;
 const ZERO_INPUT: KartInput = {
   throttle: 0,
   brake: 0,
@@ -29,30 +42,52 @@ const ZERO_INPUT: KartInput = {
 
 interface PlayerConn {
   id: string;
+  sessionToken: string;
   name: string;
   kartId: KartClassId;
-  ws: WebSocket;
+  ready: boolean;
+  connected: boolean;
+  disconnectedAtMs: number | null;
+  slotIndex: number;
+  ws: WebSocket | null;
   latestInput: KartInput;
   lastSeq: number;
   inputQueue: Map<number, KartInput>;
   netemOneWayMs: number;
   netemLossProb: number;
+  timer: RaceLapTimer | null;
+  finished: boolean;
+  finishTimeMs: number | null;
 }
 
-type ServerTrackId = 'sunrise-circuit' | 'proving-ground';
+interface BotRacer {
+  id: string;
+  name: string;
+  kartId: KartClassId;
+  driver: AiKartDriver;
+  timer: RaceLapTimer;
+  finished: boolean;
+  finishTimeMs: number | null;
+}
 
 interface Room {
   id: string;
-  trackId: ServerTrackId;
+  hostId: string;
+  phase: 'lobby' | 'countdown' | 'racing' | 'results';
+  countdownRemS: number;
+  raceElapsedMs: number;
+  settings: RoomSettings;
   world: KartWorld;
   players: Map<string, PlayerConn>;
+  bots: BotRacer[];
+  results: RaceResultRow[];
   serverTick: number;
   lastSnapshotMs: number;
   slotCounter: number;
 }
 
+const trackTrimeshes = new Map<TrackId, { vertices: Float32Array; indices: Uint32Array }>();
 const rooms = new Map<string, Room>();
-const sunriseTrimesh = SUNRISE_CIRCUIT.buildCollisionTrimesh();
 let nextPlayerNum = 1;
 
 function generateRoomId(): string {
@@ -63,36 +98,182 @@ function generateRoomId(): string {
   return code;
 }
 
-function getOrCreateRoom(requestedId?: string, requestedTrack?: ServerTrackId): Room {
-  const id = (requestedId && requestedId.trim().toUpperCase()) || generateRoomId();
-  let room = rooms.get(id);
-  if (!room) {
-    const trackId: ServerTrackId =
-      requestedTrack ?? (id.startsWith('FLAT') ? 'proving-ground' : 'sunrise-circuit');
-    const world =
-      trackId === 'sunrise-circuit'
-        ? new KartWorld((x, _y, z) => SUNRISE_CIRCUIT.projectPoint(x, z).surface)
-        : new KartWorld();
-    if (trackId === 'sunrise-circuit') {
-      world.addStaticTrimesh(sunriseTrimesh.vertices, sunriseTrimesh.indices, 'asphalt', 0.25, 0.35);
-    } else {
-      world.addStaticBox({ x: 500, y: 0.5, z: 500 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
-    }
-    room = {
-      id,
-      trackId,
-      world,
-      players: new Map(),
-      serverTick: 0,
-      lastSnapshotMs: 0,
-      slotCounter: 0,
-    };
-    rooms.set(id, room);
+function buildWorldForSettings(settings: RoomSettings): KartWorld {
+  const trackId = settings.trackId;
+  if (trackId === 'proving-ground') {
+    const w = new KartWorld();
+    w.setWeather(settings.weather);
+    w.addStaticBox({ x: 500, y: 0.5, z: 500 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
+    return w;
   }
+
+  const compiled = getTrackById(trackId);
+  const w = new KartWorld((x, y, z) => compiled.projectPoint(x, z, y).surface);
+  w.setWeather(settings.weather);
+  const tm = trackTrimeshes.get(compiled.def.id as TrackId) ?? compiled.buildCollisionTrimesh();
+  w.addStaticTrimesh(tm.vertices, tm.indices, 'asphalt', 0.25, 0.35);
+  return w;
+}
+
+function getSpawnPose(trackId: RoomTrackId, kartId: KartClassId, slot: number) {
+  const cfg = KART_CONFIGS[kartId];
+  if (trackId !== 'proving-ground') {
+    const track = getTrackById(trackId);
+    const grid = track.getGridPose(slot);
+    return {
+      pos: { x: grid.pos.x, y: grid.pos.y + cfg.cogHeightM + 0.02, z: grid.pos.z },
+      yawRad: grid.yawRad,
+    };
+  }
+  const spawnX = (slot % 2 === 0 ? -2.2 : 2.2) + Math.floor(slot / 2) * 0.5;
+  const spawnZ = 10 + Math.floor(slot / 2) * 3.2;
+  return { pos: { x: spawnX, y: cfg.cogHeightM, z: spawnZ }, yawRad: 0 };
+}
+
+function createRoom(requestedId: string | undefined, requestedTrack?: RoomTrackId, startInLobby = false): Room {
+  const id = (requestedId && requestedId.trim().toUpperCase()) || generateRoomId();
+  const trackId: RoomTrackId =
+    requestedTrack ?? (id.startsWith('FLAT') ? 'proving-ground' : 'sunrise-circuit');
+  const settings: RoomSettings = {
+    trackId,
+    laps: trackId === 'proving-ground' ? 3 : getTrackById(trackId).def.defaultLaps,
+    weather: 'dry',
+    timeOfDay: 'sunrise',
+    botsFillEmpty: true,
+  };
+  const room: Room = {
+    id,
+    hostId: '',
+    phase: startInLobby ? 'lobby' : 'racing',
+    countdownRemS: 0,
+    raceElapsedMs: 0,
+    settings,
+    world: buildWorldForSettings(settings),
+    players: new Map(),
+    bots: [],
+    results: [],
+    serverTick: 0,
+    lastSnapshotMs: 0,
+    slotCounter: 0,
+  };
+  rooms.set(id, room);
   return room;
 }
 
+function makeRoomStateMsg(room: Room): ServerRoomStateMsg {
+  const players: LobbyPlayerInfo[] = [];
+  for (const p of room.players.values()) {
+    players.push({
+      id: p.id,
+      name: p.name,
+      kartId: p.kartId,
+      ready: p.ready,
+      isHost: p.id === room.hostId,
+      connected: p.connected,
+      slotIndex: p.slotIndex,
+    });
+  }
+  return {
+    type: 'room_state',
+    roomId: room.id,
+    phase: room.phase,
+    countdownSec: Math.ceil(room.countdownRemS),
+    hostId: room.hostId,
+    settings: { ...room.settings },
+    players,
+    results: room.results,
+  };
+}
+
+function broadcastRoomState(room: Room): void {
+  const msg = makeRoomStateMsg(room);
+  for (const p of room.players.values()) {
+    if (p.ws && p.ws.readyState === p.ws.OPEN) {
+      sendImmediate(p.ws, msg);
+    }
+  }
+}
+
+function startRoomRace(room: Room): void {
+  room.world = buildWorldForSettings(room.settings);
+  room.bots = [];
+  room.results = [];
+  room.raceElapsedMs = 0;
+  room.phase = room.settings.trackId === 'proving-ground' ? 'racing' : 'countdown';
+  room.countdownRemS = room.phase === 'countdown' ? 3.0 : 0;
+
+  const track = room.settings.trackId === 'proving-ground' ? null : getTrackById(room.settings.trackId);
+  let slot = 0;
+  for (const p of room.players.values()) {
+    p.slotIndex = slot++;
+    const spawn = getSpawnPose(room.settings.trackId, p.kartId, p.slotIndex);
+    room.world.addKart({
+      id: p.id,
+      kartId: p.kartId,
+      pos: spawn.pos,
+      yawRad: spawn.yawRad,
+    });
+    p.finished = false;
+    p.finishTimeMs = null;
+    p.latestInput = { ...ZERO_INPUT };
+    p.timer = track ? new RaceLapTimer(track) : null;
+  }
+
+  if (room.settings.botsFillEmpty && track) {
+    const botNames = ['M. Rossi', 'K. Tanaka', 'L. Weber', 'S. Patel'];
+    while (slot < 4) {
+      const botId = `bot_${slot + 1}`;
+      const botKart: KartClassId =
+        room.players.values().next().value?.kartId ?? 'pro-shifter-kz';
+      const spawn = getSpawnPose(room.settings.trackId, botKart, slot);
+      room.world.addKart({
+        id: botId,
+        kartId: botKart,
+        pos: spawn.pos,
+        yawRad: spawn.yawRad,
+      });
+      room.bots.push({
+        id: botId,
+        name: botNames[slot % botNames.length]!,
+        kartId: botKart,
+        driver: new AiKartDriver('medium', slot),
+        timer: new RaceLapTimer(track),
+        finished: false,
+        finishTimeMs: null,
+      });
+      slot++;
+    }
+  }
+  room.slotCounter = slot;
+
+  // Push fresh welcome positions so connected clients reset their local PredictionEngine on new grid
+  for (const p of room.players.values()) {
+    const spawn = getSpawnPose(room.settings.trackId, p.kartId, p.slotIndex);
+    if (p.ws && p.ws.readyState === p.ws.OPEN) {
+      sendImmediate(p.ws, {
+        type: 'welcome',
+        protocolVersion: PROTOCOL_VERSION,
+        physicsVersion: PHYSICS_VERSION,
+        playerId: p.id,
+        sessionToken: p.sessionToken,
+        roomId: room.id,
+        trackId: room.settings.trackId,
+        serverTick: room.serverTick,
+        kartId: p.kartId,
+        spawnPos: spawn.pos,
+        spawnYawRad: spawn.yawRad,
+        isHost: p.id === room.hostId,
+        phase: room.phase,
+        settings: { ...room.settings },
+      });
+    }
+  }
+  broadcastRoomState(room);
+}
+
 function sendWithOptionalNetem(player: PlayerConn, msg: ServerToClientMsg): void {
+  const ws = player.ws;
+  if (!ws) return;
   const raw = JSON.stringify(msg);
   if (player.netemLossProb > 0 && Math.random() < player.netemLossProb) {
     return;
@@ -100,12 +281,12 @@ function sendWithOptionalNetem(player: PlayerConn, msg: ServerToClientMsg): void
   if (player.netemOneWayMs > 0) {
     const jitter = (Math.random() * 2 - 1) * 6;
     setTimeout(() => {
-      if (player.ws.readyState === player.ws.OPEN) {
-        player.ws.send(raw);
+      if (ws.readyState === ws.OPEN) {
+        ws.send(raw);
       }
     }, Math.max(0, player.netemOneWayMs + jitter));
-  } else if (player.ws.readyState === player.ws.OPEN) {
-    player.ws.send(raw);
+  } else if (ws.readyState === ws.OPEN) {
+    ws.send(raw);
   }
 }
 
@@ -117,6 +298,10 @@ function sendImmediate(ws: WebSocket, msg: ServerToClientMsg): void {
 
 async function main(): Promise<void> {
   await initPhysics();
+
+  for (const track of Object.values(TRACKS_BY_ID)) {
+    trackTrimeshes.set(track.def.id as TrackId, track.buildCollisionTrimesh());
+  }
 
   const server = http.createServer((req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
@@ -160,7 +345,7 @@ async function main(): Promise<void> {
           const playerRef = boundPlayer;
           const jitter = (Math.random() * 2 - 1) * 6;
           setTimeout(() => {
-            if (playerRef.ws.readyState === playerRef.ws.OPEN) {
+            if (playerRef.ws && playerRef.ws.readyState === playerRef.ws.OPEN) {
               playerRef.ws.send(JSON.stringify(pong));
             }
           }, Math.max(0, playerRef.netemOneWayMs * 2 + jitter));
@@ -181,7 +366,56 @@ async function main(): Promise<void> {
           return;
         }
 
-        const room = getOrCreateRoom(msg.roomId, msg.trackId);
+        const requestedCode = msg.roomId?.trim().toUpperCase();
+        let room = requestedCode ? rooms.get(requestedCode) : undefined;
+        if (!room) {
+          room = createRoom(requestedCode, msg.trackId, Boolean(msg.lobbyMode));
+        }
+
+        // Check 30 s sessionToken reconnect first
+        let reconnecting: PlayerConn | undefined;
+        if (msg.sessionToken) {
+          for (const existing of room.players.values()) {
+            if (existing.sessionToken === msg.sessionToken) {
+              reconnecting = existing;
+              break;
+            }
+          }
+        }
+
+        const netemRttMs = Math.max(0, Number(msg.netemRttMs ?? process.env.NETEM_RTT_MS ?? 0));
+        const netemLossPct = Math.max(0, Math.min(20, Number(msg.netemLossPct ?? process.env.NETEM_LOSS_PCT ?? 0)));
+
+        if (reconnecting) {
+          reconnecting.ws = ws;
+          reconnecting.connected = true;
+          reconnecting.disconnectedAtMs = null;
+          reconnecting.netemOneWayMs = netemRttMs * 0.5;
+          reconnecting.netemLossProb = netemLossPct / 100;
+          boundRoom = room;
+          boundPlayer = reconnecting;
+          const pose = room.world.getKartPose(reconnecting.id);
+          const fallback = getSpawnPose(room.settings.trackId, reconnecting.kartId, reconnecting.slotIndex);
+          sendImmediate(ws, {
+            type: 'welcome',
+            protocolVersion: PROTOCOL_VERSION,
+            physicsVersion: PHYSICS_VERSION,
+            playerId: reconnecting.id,
+            sessionToken: reconnecting.sessionToken,
+            roomId: room.id,
+            trackId: room.settings.trackId,
+            serverTick: room.serverTick,
+            kartId: reconnecting.kartId,
+            spawnPos: pose?.pos ?? fallback.pos,
+            spawnYawRad: fallback.yawRad,
+            isHost: reconnecting.id === room.hostId,
+            phase: room.phase,
+            settings: { ...room.settings },
+          });
+          broadcastRoomState(room);
+          return;
+        }
+
         if (room.players.size >= 4) {
           sendImmediate(ws, {
             type: 'error',
@@ -193,44 +427,46 @@ async function main(): Promise<void> {
         }
 
         const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'pro-shifter-kz';
-        const cfg = KART_CONFIGS[kartId];
         const playerId = `p${nextPlayerNum++}`;
+        const sessionToken = crypto.randomUUID();
         const slot = room.slotCounter++;
-
-        let spawnPos = { x: 0, y: cfg.cogHeightM, z: 10 };
-        let spawnYawRad = 0;
-        if (room.trackId === 'sunrise-circuit') {
-          const grid = SUNRISE_CIRCUIT.getGridPose(slot);
-          spawnPos = { x: grid.pos.x, y: grid.pos.y + cfg.cogHeightM + 0.02, z: grid.pos.z };
-          spawnYawRad = grid.yawRad;
-        } else {
-          const spawnX = ((slot % 2) === 0 ? -2.2 : 2.2) + Math.floor(slot / 2) * 0.5;
-          const spawnZ = 10 + Math.floor(slot / 2) * 3.2;
-          spawnPos = { x: spawnX, y: cfg.cogHeightM, z: spawnZ };
-        }
+        const spawn = getSpawnPose(room.settings.trackId, kartId, slot);
 
         room.world.addKart({
           id: playerId,
           kartId,
-          pos: spawnPos,
-          yawRad: spawnYawRad,
+          pos: spawn.pos,
+          yawRad: spawn.yawRad,
         });
 
-        const netemRttMs = Math.max(0, Number(msg.netemRttMs ?? process.env.NETEM_RTT_MS ?? 0));
-        const netemLossPct = Math.max(0, Math.min(20, Number(msg.netemLossPct ?? process.env.NETEM_LOSS_PCT ?? 0)));
+        const track =
+          room.settings.trackId === 'proving-ground'
+            ? null
+            : getTrackById(room.settings.trackId);
 
         const player: PlayerConn = {
           id: playerId,
+          sessionToken,
           name: (msg.name || playerId).slice(0, 20),
           kartId,
+          ready: !msg.lobbyMode,
+          connected: true,
+          disconnectedAtMs: null,
+          slotIndex: slot,
           ws,
           latestInput: { ...ZERO_INPUT },
           lastSeq: 0,
           inputQueue: new Map(),
           netemOneWayMs: netemRttMs * 0.5,
           netemLossProb: netemLossPct / 100,
+          timer: track ? new RaceLapTimer(track) : null,
+          finished: false,
+          finishTimeMs: null,
         };
 
+        if (!room.hostId || !room.players.has(room.hostId)) {
+          room.hostId = playerId;
+        }
         room.players.set(playerId, player);
         boundRoom = room;
         boundPlayer = player;
@@ -240,17 +476,63 @@ async function main(): Promise<void> {
           protocolVersion: PROTOCOL_VERSION,
           physicsVersion: PHYSICS_VERSION,
           playerId,
+          sessionToken,
           roomId: room.id,
-          trackId: room.trackId,
+          trackId: room.settings.trackId,
           serverTick: room.serverTick,
           kartId,
-          spawnPos,
-          spawnYawRad,
+          spawnPos: spawn.pos,
+          spawnYawRad: spawn.yawRad,
+          isHost: room.hostId === playerId,
+          phase: room.phase,
+          settings: { ...room.settings },
         });
+        broadcastRoomState(room);
         return;
       }
 
-      if (msg.type === 'input' && boundPlayer && boundRoom) {
+      if (!boundRoom || !boundPlayer) return;
+
+      if (msg.type === 'lobby_update') {
+        if (typeof msg.ready === 'boolean') boundPlayer.ready = msg.ready;
+        if (typeof msg.name === 'string' && msg.name.trim()) {
+          boundPlayer.name = msg.name.trim().slice(0, 20);
+        }
+        if (msg.kartId && KART_CONFIGS[msg.kartId]) {
+          boundPlayer.kartId = msg.kartId;
+        }
+        if (msg.settings && boundRoom.hostId === boundPlayer.id && boundRoom.phase === 'lobby') {
+          const s = msg.settings;
+          if (s.trackId) boundRoom.settings.trackId = s.trackId;
+          if (typeof s.laps === 'number') {
+            boundRoom.settings.laps = Math.max(1, Math.min(12, Math.round(s.laps)));
+          }
+          if (s.weather) boundRoom.settings.weather = s.weather;
+          if (s.timeOfDay) boundRoom.settings.timeOfDay = s.timeOfDay;
+          if (typeof s.botsFillEmpty === 'boolean') {
+            boundRoom.settings.botsFillEmpty = s.botsFillEmpty;
+          }
+        }
+        broadcastRoomState(boundRoom);
+        return;
+      }
+
+      if (msg.type === 'start_race' && boundRoom.hostId === boundPlayer.id) {
+        startRoomRace(boundRoom);
+        return;
+      }
+
+      if (msg.type === 'rematch' && boundRoom.hostId === boundPlayer.id) {
+        boundRoom.phase = 'lobby';
+        boundRoom.results = [];
+        for (const p of boundRoom.players.values()) {
+          p.ready = p.id === boundRoom.hostId;
+        }
+        broadcastRoomState(boundRoom);
+        return;
+      }
+
+      if (msg.type === 'input') {
         const applyInput = () => {
           if (!boundPlayer) return;
           if (Array.isArray(msg.redundant)) {
@@ -263,7 +545,6 @@ async function main(): Promise<void> {
           if (typeof msg.seq === 'number' && msg.seq > boundPlayer.lastSeq) {
             boundPlayer.inputQueue.set(msg.seq, sanitizeKartInput(msg));
           }
-          // Cap queue size against flood
           if (boundPlayer.inputQueue.size > 48) {
             const keys = Array.from(boundPlayer.inputQueue.keys()).sort((a, b) => a - b);
             while (boundPlayer.inputQueue.size > 32 && keys.length > 0) {
@@ -286,16 +567,22 @@ async function main(): Promise<void> {
 
     ws.on('close', () => {
       if (boundRoom && boundPlayer) {
-        boundRoom.players.delete(boundPlayer.id);
-        boundRoom.world.removeKart(boundPlayer.id);
-        if (boundRoom.players.size === 0) {
-          rooms.delete(boundRoom.id);
+        boundPlayer.ws = null;
+        boundPlayer.connected = false;
+        boundPlayer.disconnectedAtMs = Date.now();
+
+        // Host migration if host left
+        if (boundRoom.hostId === boundPlayer.id) {
+          const nextHost = Array.from(boundRoom.players.values()).find((p) => p.connected && p.id !== boundPlayer!.id);
+          if (nextHost) {
+            boundRoom.hostId = nextHost.id;
+          }
         }
+        broadcastRoomState(boundRoom);
       }
     });
   });
 
-  // Authoritative 60 Hz fixed-step simulation loop
   const TICK_MS = 1000 / 60;
   const SNAP_INTERVAL_MS = 1000 / SNAPSHOT_RATE_HZ;
   let lastLoopTime = performance.now();
@@ -310,8 +597,42 @@ async function main(): Promise<void> {
       accumulatorMs -= TICK_MS;
       const wallMs = Date.now();
 
-      for (const room of rooms.values()) {
-        if (room.players.size === 0) continue;
+      for (const [roomId, room] of rooms) {
+        // Expire disconnected players past 30 s grace window
+        let expiredAny = false;
+        for (const [pid, p] of room.players) {
+          if (!p.connected && p.disconnectedAtMs !== null && wallMs - p.disconnectedAtMs > RECONNECT_GRACE_MS) {
+            room.players.delete(pid);
+            room.world.removeKart(pid);
+            expiredAny = true;
+          }
+        }
+        if (room.players.size === 0) {
+          rooms.delete(roomId);
+          continue;
+        }
+        if (expiredAny) {
+          if (!room.players.has(room.hostId)) {
+            const first = room.players.values().next().value;
+            if (first) room.hostId = first.id;
+          }
+          broadcastRoomState(room);
+        }
+
+        if (room.phase === 'lobby' || room.phase === 'results') {
+          continue;
+        }
+
+        const tickDt = 1 / 60;
+        if (room.phase === 'countdown') {
+          room.countdownRemS = Math.max(0, room.countdownRemS - tickDt);
+          if (room.countdownRemS <= 0) {
+            room.phase = 'racing';
+            broadcastRoomState(room);
+          }
+        } else {
+          room.raceElapsedMs += tickDt * 1000;
+        }
 
         const inputs: Record<string, KartInput> = {};
         const ackSeqs: Record<string, number> = {};
@@ -331,8 +652,42 @@ async function main(): Promise<void> {
               p.lastSeq = firstKey;
             }
           }
-          inputs[p.id] = p.latestInput;
+          inputs[p.id] =
+            room.phase === 'countdown'
+              ? { throttle: 0, brake: 0.5, steer: 0, shiftUp: false, shiftDown: false }
+              : p.latestInput;
           ackSeqs[p.id] = p.lastSeq;
+        }
+
+        // Bot perceptions & AI driving inputs
+        const track =
+          room.settings.trackId === 'proving-ground'
+            ? null
+            : getTrackById(room.settings.trackId);
+        if (track && room.bots.length > 0) {
+          if (room.phase === 'countdown') {
+            for (const b of room.bots) {
+              inputs[b.id] = { throttle: 0.35, brake: 0.65, steer: 0, shiftUp: false, shiftDown: false };
+            }
+          } else {
+            const perceptions: AiKartPerception[] = [];
+            for (const p of room.players.values()) {
+              const pose = room.world.getKartPose(p.id);
+              const tel = room.world.getKartTelemetry(p.id);
+              if (pose && tel) perceptions.push({ id: p.id, pos: pose.pos, rot: pose.rot, telemetry: tel, kartId: p.kartId });
+            }
+            for (const b of room.bots) {
+              const pose = room.world.getKartPose(b.id);
+              const tel = room.world.getKartTelemetry(b.id);
+              if (pose && tel) perceptions.push({ id: b.id, pos: pose.pos, rot: pose.rot, telemetry: tel, kartId: b.kartId });
+            }
+            for (const b of room.bots) {
+              const selfP = perceptions.find((x) => x.id === b.id);
+              if (selfP) {
+                inputs[b.id] = b.driver.computeInput(selfP, perceptions, track);
+              }
+            }
+          }
         }
 
         // Two 120 Hz substeps per 60 Hz tick
@@ -340,19 +695,90 @@ async function main(): Promise<void> {
         room.world.step(inputs, FIXED_DT);
         room.serverTick += 1;
 
+        // Track lap completion & race results when racing on circuit
+        if (room.phase === 'racing' && track) {
+          for (const p of room.players.values()) {
+            const pose = room.world.getKartPose(p.id);
+            if (pose && p.timer && !p.finished) {
+              p.timer.update(pose.pos.x, pose.pos.z, tickDt, undefined, pose.pos.y);
+              if (p.timer.state.lapNumber > room.settings.laps) {
+                p.finished = true;
+                p.finishTimeMs = room.raceElapsedMs;
+              }
+            }
+          }
+          for (const b of room.bots) {
+            const pose = room.world.getKartPose(b.id);
+            if (pose && !b.finished) {
+              b.timer.update(pose.pos.x, pose.pos.z, tickDt, undefined, pose.pos.y);
+              if (b.timer.state.lapNumber > room.settings.laps) {
+                b.finished = true;
+                b.finishTimeMs = room.raceElapsedMs;
+              }
+            }
+          }
+
+          const allHumansFinished =
+            room.players.size > 0 && Array.from(room.players.values()).every((p) => p.finished);
+          if (allHumansFinished) {
+            const entries = [
+              ...Array.from(room.players.values()).map((p) => ({
+                id: p.id,
+                name: p.name,
+                isPlayer: true,
+                kartId: p.kartId,
+                lapNumber: p.timer?.state.lapNumber ?? 1,
+                progressFrac: p.timer?.state.progressFrac ?? 0,
+                raceStarted: true,
+                finished: p.finished,
+                finishTimeMs: p.finishTimeMs,
+                bestLapMs: p.timer?.state.bestLapMs ?? null,
+              })),
+              ...room.bots.map((b) => ({
+                id: b.id,
+                name: b.name,
+                isPlayer: false,
+                kartId: b.kartId,
+                lapNumber: b.timer.state.lapNumber,
+                progressFrac: b.timer.state.progressFrac,
+                raceStarted: true,
+                finished: b.finished,
+                finishTimeMs: b.finishTimeMs,
+                bestLapMs: b.timer.state.bestLapMs,
+              })),
+            ];
+            const ranked = rankRacers(entries);
+            room.results = ranked.map((r) => ({
+              id: r.id,
+              name: r.name,
+              isBot: !r.isPlayer,
+              kartId: r.kartId as KartClassId,
+              place: r.place,
+              finishTimeMs: r.finishTimeMs,
+              bestLapMs: r.bestLapMs,
+            }));
+            room.phase = 'results';
+            broadcastRoomState(room);
+          }
+        }
+
         if (wallMs - room.lastSnapshotMs >= SNAP_INTERVAL_MS) {
           room.lastSnapshotMs = wallMs;
           const karts = [];
           for (const p of room.players.values()) {
             const snap = room.world.getKartState(p.id);
-            if (snap) {
-              karts.push(packKartState(p.id, p.kartId, snap));
-            }
+            if (snap) karts.push(packKartState(p.id, p.kartId, snap));
+          }
+          for (const b of room.bots) {
+            const snap = room.world.getKartState(b.id);
+            if (snap) karts.push(packKartState(b.id, b.kartId, snap));
           }
           const msg: ServerToClientMsg = {
             type: 'snapshot',
             serverTick: room.serverTick,
             serverTimeMs: wallMs,
+            phase: room.phase,
+            countdownSec: Math.ceil(room.countdownRemS),
             ackSeqs,
             karts,
           };

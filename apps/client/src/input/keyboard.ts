@@ -12,11 +12,26 @@ export class InputController {
   private throttle = 0;
   private brake = 0;
   private steer = 0;
+  private steerSensitivity = 1.0;
+  private steerDeadzone = 0.04;
   private pendingActions: InputActions = {
     toggleTelemetry: false,
     resetKart: false,
     cycleCamera: false,
   };
+
+  public setCalibration(sensitivity: number, deadzone: number): void {
+    this.steerSensitivity = clamp(sensitivity, 0.5, 1.6);
+    this.steerDeadzone = clamp(deadzone, 0.0, 0.25);
+  }
+
+  public getConnectedGamepadName(): string | null {
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const pad of pads) {
+      if (pad && pad.connected) return pad.id;
+    }
+    return null;
+  }
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (e.repeat) {
@@ -123,7 +138,12 @@ export class InputController {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const pad of pads) {
       if (!pad) continue;
-      const ax0 = Math.abs(pad.axes[0] ?? 0) > 0.04 ? (pad.axes[0] ?? 0) : 0;
+      const rawAx = pad.axes[0] ?? 0;
+      const mag = Math.abs(rawAx);
+      const ax0 =
+        mag > this.steerDeadzone
+          ? Math.sign(rawAx) * clamp(((mag - this.steerDeadzone) / (1 - this.steerDeadzone)) * this.steerSensitivity, 0, 1)
+          : 0;
       if (Math.abs(ax0) > Math.abs(outSteer)) outSteer = clamp(ax0, -1, 1);
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
@@ -137,7 +157,7 @@ export class InputController {
     return {
       throttle: clamp(outThrottle, 0, 1),
       brake: clamp(outBrake, 0, 1),
-      steer: clamp(outSteer, -1, 1),
+      steer: clamp(outSteer * (rawSteer !== 0 ? clamp(this.steerSensitivity, 0.75, 1.25) : 1), -1, 1),
       shiftUp,
       shiftDown,
     };

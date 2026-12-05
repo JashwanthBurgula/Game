@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.7.0] - Phases 4–7: Full 4-Track Roster, Biome Worlds, Garage Tuning, Championship & 4-Player Lobby
+### Added
+- **Tracks 2–4 & Overpass Physics** (`packages/shared/src/tracks/`, `packages/shared/src/tracks/spline.ts`):
+  - **Neon Warehouse** (`neon-warehouse`): Technical Maze indoor arena (~575 m) featuring an elevated `y = 3.9 m` figure-8 bridge overpass, `yHint` overpass/underpass disambiguation in `CompiledTrack.projectPoint(x, z, yHint)`, ceiling neon light trusses, and steel support pillars (`apps/client/src/render/trackScene.ts`).
+  - **Coastline Loop** (`harbor-night`): Coastal GP (~1040 m) with reflective bay ocean horizon, twilight sky shader, wet asphalt turn, and cobblestone wharf chicane.
+  - **The Woodlands** (`ridgeline-run`): Forest Park Raceway (~920 m) with climbing crests (`+5.4 m`), downhill compressions (`-1.6 m`), banked S-bends, and dense pine/deciduous surrounds.
+  - Weather surface physics (`KartWorld.setWeather('dry' | 'damp' | 'wet')` with deterministic wet puddles and gloss wet-asphalt reflection).
+- **Race Hub, Garage Setup, Championship & Records UI** (`apps/client/src/ui/HubOverlay.tsx`, `apps/client/src/storage/localRecords.ts`, `packages/shared/src/race/championship.ts`):
+  - Responsive 5-tab `HUB` modal (`Single Player`, `Garage & Setup` with all 4 karts + live livery switcher + 11 tuning sliders persisted per kart, `Multiplayer`, `Records`, `Settings` with USB steering wheel/gamepad deadzone & sensitivity calibration).
+  - 4-Race Championship (`sunrise-circuit -> neon-warehouse -> harbor-night -> ridgeline-run`) with `10 / 6 / 4 / 2` points table (`rankRacers()`) and finish podium screen.
+- **Full 4-Player Online Room Lobby** (`packages/shared/src/net/protocol.ts`, `apps/server/src/index.ts`, `apps/client/src/net/clientNet.ts`):
+  - Create/Join 6-char rooms (`?room=XXXXXX` deep link + Copy Invite), host track/laps/weather/Bots-Fill settings, Ready status, server 3-2-1 countdown, authoritative multi-track Rapier simulation with AI-filled grid slots, results screen + Rematch, automatic host migration, and `30 s` `sessionToken` reconnect grace window.
+- **Deployment**: Added multi-stage `apps/server/Dockerfile` and `docs/deploy.md` (Cloudflare Pages + Fly.io WebSocket instructions).
+
 ## [0.3.5] - Reference-Grade Track Overhaul, KartKraft Cockpit POV, Bloom & Live 3-AI Quick Race
 ### Added
 - **Sunrise Circuit GP Layout & Environment** (`packages/shared/src/tracks/sunriseCircuit.ts`, `apps/client/src/render/trackScene.ts`): Rebuilt as a compact ~850 m GP complex with a visible Turn 1 sweep from the grid, Hairpin T2, Switchback S-curves (`T3–T4`), double-apex `T5`, and final hairpin `T6`, plus emerald-green painted runoff aprons, dark rubber racing groove, continuous sponsor barrier walls (`APEX KART GP`, `AERO-APEX RACING`, `VOLT`, `SUPERKART SERIES`), chain-link catch fencing, stacked torus tire walls, orange apex bollards, spectator crowd grandstands with floodlights, 2-story glass race control tower, paddock tents, `100/50/25` braking boards, rolling hills, 5-bulb glowing start/finish gantry (`setStartLights()`), and 4 painted grid boxes.

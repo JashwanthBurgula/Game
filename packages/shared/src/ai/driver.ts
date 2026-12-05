@@ -39,7 +39,7 @@ export class AiKartDriver {
   ): KartInput {
     const cfg = KART_CONFIGS[self.kartId];
     const diff = DIFFICULTY_SCALARS[this.difficulty];
-    const proj = track.projectPoint(self.pos.x, self.pos.z);
+    const proj = track.projectPoint(self.pos.x, self.pos.z, self.pos.y);
 
     const speedMps = self.telemetry.speedMps;
     const offTrack = Math.abs(proj.lateralOffsetM) > proj.widthM * 0.5 - 0.5;
