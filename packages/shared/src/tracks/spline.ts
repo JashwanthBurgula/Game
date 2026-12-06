@@ -236,9 +236,25 @@ export class CompiledTrack {
   }
 
   public projectPoint(x: number, z: number, yHint?: number): TrackProjection {
-    let bestIdx = 0;
-    let bestDistSq = Infinity;
-    for (let i = 0; i < this.samples.length; i++) {
+    const n = this.samples.length;
+    let bestCoarseIdx = 0;
+    let bestCoarseDistSq = Infinity;
+    for (let i = 0; i < n; i += 4) {
+      const p = this.samples[i]!.pos;
+      const dx = x - p.x;
+      const dz = z - p.z;
+      const dyPenalty = yHint !== undefined ? (yHint - 0.19 - p.y) * 5.5 : 0;
+      const d2 = dx * dx + dz * dz + dyPenalty * dyPenalty;
+      if (d2 < bestCoarseDistSq) {
+        bestCoarseDistSq = d2;
+        bestCoarseIdx = i;
+      }
+    }
+
+    let bestIdx = bestCoarseIdx;
+    let bestDistSq = bestCoarseDistSq;
+    for (let k = -4; k <= 4; k++) {
+      const i = (bestCoarseIdx + k + n) % n;
       const p = this.samples[i]!.pos;
       const dx = x - p.x;
       const dz = z - p.z;
@@ -312,13 +328,6 @@ export class CompiledTrack {
     indices: Uint32Array;
   } {
     const n = this.samples.length;
-    // Cross-section profile (6 verts per slice):
-    // 0: left barrier top (-halfW - extra, +barrierH)
-    // 1: left runoff floor (-halfW - extra, 0)
-    // 2: left track edge (-halfW, 0)
-    // 3: right track edge (+halfW, 0)
-    // 4: right runoff floor (+halfW + extra, 0)
-    // 5: right barrier top (+halfW + extra, +barrierH)
     const cols = 6;
     const vertices = new Float32Array(n * cols * 3);
     const indices: number[] = [];
@@ -352,7 +361,6 @@ export class CompiledTrack {
         const b = i * cols + c + 1;
         const d = next * cols + c;
         const e = next * cols + c + 1;
-        // Front-facing upward (+Y) / inward winding
         indices.push(a, b, d, b, e, d);
       }
     }

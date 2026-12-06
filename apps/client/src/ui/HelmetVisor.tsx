@@ -6,7 +6,7 @@ interface HelmetVisorProps {
   speedKmh: number;
 }
 
-export const HelmetVisor: React.FC<HelmetVisorProps> = ({
+export const HelmetVisor: React.FC<HelmetVisorProps> = React.memo(({
   visible,
   comfortVignette,
   speedKmh,
@@ -42,4 +42,4 @@ export const HelmetVisor: React.FC<HelmetVisorProps> = ({
       />
     </div>
   );
-};
+});

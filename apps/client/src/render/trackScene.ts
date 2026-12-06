@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { add3, scale3, type CompiledTrack, type WeatherCondition } from '@apex/shared';
+import { getGlowSpriteTexture } from './kartMesh.js';
 import { createProvingTextures } from './textures.js';
 
 export interface TrackSceneOptions {
@@ -362,6 +363,12 @@ export function buildTrackScene(
           vec3 dir = normalize(vWorldPos);
           float t = pow(max(dir.y, 0.0), 0.50);
           vec3 col = mix(horizonColor, topColor, t);
+          // High-altitude sunlit cirrus ribbons
+          vec2 uv = dir.xz / max(0.14, abs(dir.y) + 0.16);
+          float cloudBand = sin(uv.x * 1.4 + sin(uv.y * 0.9)) * cos(uv.y * 1.1 + uv.x * 0.5);
+          float cloudMask = smoothstep(0.25, 0.85, cloudBand) * smoothstep(0.03, 0.28, dir.y);
+          vec3 cloudCol = mix(horizonColor * 1.15, vec3(1.0, 0.96, 0.9), 0.55);
+          col = mix(col, cloudCol, cloudMask * 0.34);
           float sunDisk = pow(max(dot(dir, sunDir), 0.0), 120.0);
           float sunGlow = pow(max(dot(dir, sunDir), 0.0), 16.0);
           col += vec3(1.0, 0.92, 0.72) * sunGlow * 0.65 + vec3(1.0, 0.98, 0.9) * sunDisk * 2.5;
@@ -385,14 +392,14 @@ export function buildTrackScene(
   );
   sunLight.position.set(55, 72, 45);
   sunLight.castShadow = true;
-  sunLight.shadow.mapSize.set(2048, 2048);
+  sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = 230;
-  sunLight.shadow.camera.left = -56;
-  sunLight.shadow.camera.right = 56;
-  sunLight.shadow.camera.top = 56;
-  sunLight.shadow.camera.bottom = -56;
-  sunLight.shadow.bias = -0.0004;
+  sunLight.shadow.camera.far = 200;
+  sunLight.shadow.camera.left = -48;
+  sunLight.shadow.camera.right = 48;
+  sunLight.shadow.camera.top = 48;
+  sunLight.shadow.camera.bottom = -48;
+  sunLight.shadow.bias = -0.0005;
   group.add(sunLight);
   group.add(sunLight.target);
 
@@ -834,6 +841,8 @@ export function buildTrackScene(
   gantry.add(lightPod);
 
   const startLightMats: THREE.MeshStandardMaterial[] = [];
+  const startLightGlows: THREE.Sprite[] = [];
+  const glowTex = getGlowSpriteTexture();
   for (let l = 0; l < 5; l++) {
     const mat = new THREE.MeshStandardMaterial({
       color: '#2a0f14',
@@ -841,11 +850,26 @@ export function buildTrackScene(
       emissiveIntensity: 0.08,
       roughness: 0.2,
     });
-    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.21, 16, 12), mat);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 10), mat);
     bulb.scale.set(1, 1, 0.45);
     bulb.position.set(-1.12 + l * 0.56, 3.55, 0.35);
     gantry.add(bulb);
     startLightMats.push(mat);
+
+    const halo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: '#ff2e2e',
+        transparent: true,
+        opacity: 0.0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    halo.scale.set(1.15, 1.15, 1);
+    halo.position.set(-1.12 + l * 0.56, 3.55, 0.44);
+    gantry.add(halo);
+    startLightGlows.push(halo);
   }
   group.add(gantry);
 
@@ -1029,8 +1053,10 @@ export function buildTrackScene(
     racingLineMesh,
     sunLight,
     updateSunTarget(x: number, z: number) {
-      sunLight.position.set(x + 48, 66, z + 38);
-      sunLight.target.position.set(x, 0, z);
+      const sx = Math.round(x * 2) * 0.5;
+      const sz = Math.round(z * 2) * 0.5;
+      sunLight.position.set(sx + 48, 66, sz + 38);
+      sunLight.target.position.set(sx, 0, sz);
       sunLight.target.updateMatrixWorld();
     },
     setRacingLineVisible(visible: boolean) {
@@ -1039,22 +1065,33 @@ export function buildTrackScene(
     setStartLights(redCount: number, greenGo: boolean) {
       for (let i = 0; i < 5; i++) {
         const m = startLightMats[i]!;
+        const halo = startLightGlows[i]!;
         if (greenGo) {
           m.color.set('#22c55e');
           m.emissive.set('#22c55e');
           m.emissiveIntensity = 3.2;
+          halo.material.color.set('#22c55e');
+          halo.material.opacity = 0.85;
         } else if (i < redCount) {
           m.color.set('#ff2e2e');
           m.emissive.set('#ff1e1e');
           m.emissiveIntensity = 3.8;
+          halo.material.color.set('#ff2e2e');
+          halo.material.opacity = 0.9;
         } else {
           m.color.set('#2a0f14');
           m.emissive.set('#ff1e1e');
           m.emissiveIntensity = 0.08;
+          halo.material.opacity = 0.0;
         }
       }
     },
     dispose() {
+      group.traverse((obj) => {
+        if ((obj as THREE.Mesh).geometry) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
       scene.remove(group);
     },
   };

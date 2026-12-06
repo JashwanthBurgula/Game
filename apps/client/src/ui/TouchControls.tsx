@@ -15,7 +15,7 @@ interface TouchControlsProps {
   touchStateRef: React.MutableRefObject<TouchInputState>;
 }
 
-export const TouchControls: React.FC<TouchControlsProps> = ({
+export const TouchControls: React.FC<TouchControlsProps> = React.memo(({
   visible,
   isSequential,
   touchStateRef,
@@ -135,4 +135,4 @@ export const TouchControls: React.FC<TouchControlsProps> = ({
       </div>
     </div>
   );
-};
+});

@@ -1,9 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import {
   AiKartDriver,
   CHAMPIONSHIP_TRACK_ORDER,
@@ -196,6 +192,11 @@ export const App: React.FC = () => {
   const playerNameRef = useRef<string>(playerName);
   const steerSensRef = useRef<number>(steerSensitivity);
   const steerDeadRef = useRef<number>(steerDeadzone);
+  const hubTabRef = useRef<HubTab | null>(hubTab);
+
+  useEffect(() => {
+    hubTabRef.current = hubTab;
+  }, [hubTab]);
 
   const worldRef = useRef<KartWorld | null>(null);
   const predRef = useRef<PredictionEngine | null>(null);
@@ -667,10 +668,10 @@ export const App: React.FC = () => {
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(host.clientWidth, host.clientHeight);
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.enabled = qualityRef.current === 'high';
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.06;
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -684,17 +685,6 @@ export const App: React.FC = () => {
       650
     );
 
-    const composer = new EffectComposer(renderer);
-    composer.addPass(new RenderPass(scene, camera));
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(Math.max(1, host.clientWidth * 0.5), Math.max(1, host.clientHeight * 0.5)),
-      0.18,
-      0.28,
-      0.95
-    );
-    composer.addPass(bloomPass);
-    composer.addPass(new OutputPass());
-
     const particles = new KartParticleSystem(scene);
 
     const onResize = () => {
@@ -704,12 +694,17 @@ export const App: React.FC = () => {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
-      composer.setSize(w, h);
-      bloomPass.setSize(Math.max(1, w * 0.5), Math.max(1, h * 0.5));
     };
     window.addEventListener('resize', onResize);
 
     let orbitAngle = 0.65;
+    let lastCountdownShown: string | null = null;
+    const setCountdownSafe = (txt: string | null) => {
+      if (lastCountdownShown !== txt) {
+        lastCountdownShown = txt;
+        setCountdownText(txt);
+      }
+    };
 
     (async () => {
       await initPhysics();
@@ -745,7 +740,7 @@ export const App: React.FC = () => {
 
         const rawDt = (now - prevTime) * 0.001;
         prevTime = now;
-        const frameDt = Math.min(rawDt, 0.05);
+        const frameDt = Math.min(rawDt, 0.033);
 
         const actions = inputCtrl.consumeActions();
         if (actions.toggleTelemetry) setF3Visible((v) => !v);
@@ -753,21 +748,24 @@ export const App: React.FC = () => {
         if (actions.cycleCamera) handleCycleCamera();
 
         const isOnline = netRef.current.stats.connected && predRef.current !== null;
+        const pausedOffline = !isOnline && hubTabRef.current !== null;
 
         // Offline 5-Light Quick Race Start Countdown
-        if (!isOnline && !raceStartedRef.current) {
+        if (!isOnline && !pausedOffline && !raceStartedRef.current) {
           raceStartElapsedRef.current += frameDt;
           const t = raceStartElapsedRef.current;
           const lights = Math.min(5, Math.floor(t / 0.28) + 1);
           if (t < 1.45) {
             trackHandleRef.current?.setStartLights(lights, false);
-            setCountdownText(`${Math.min(3, Math.max(1, Math.ceil((1.45 - t) * 2.1)))}`);
+            setCountdownSafe(`${Math.min(3, Math.max(1, Math.ceil((1.45 - t) * 2.1)))}`);
           } else {
             raceStartedRef.current = true;
             trackHandleRef.current?.setStartLights(0, true);
-            setCountdownText('GO!');
-            setTimeout(() => setCountdownText(null), 700);
+            setCountdownSafe('GO!');
+            setTimeout(() => setCountdownSafe(null), 700);
           }
+        } else if (!isOnline && lastCountdownShown !== null && lastCountdownShown !== 'GO!') {
+          setCountdownSafe(null);
         }
 
         const kw = worldRef.current!;
@@ -789,11 +787,11 @@ export const App: React.FC = () => {
             netAccumulator -= netStepDt;
           }
           predRef.current!.stepVisualSmoothing(frameDt);
-        } else {
+        } else if (!pausedOffline) {
           if (raceStartedRef.current && !offlineFinishedRef.current) {
             offlineRaceElapsedMsRef.current += frameDt * 1000;
           }
-          accumulator += frameDt;
+          accumulator = Math.min(accumulator + frameDt, FIXED_DT * 4);
           while (accumulator >= FIXED_DT) {
             const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
             const sampled = inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current);
@@ -1155,11 +1153,12 @@ export const App: React.FC = () => {
           }
         }
 
-        if (qualityRef.current === 'high') {
-          composer.render();
-        } else {
-          renderer.render(scene, camera);
+        const wantsShadows = qualityRef.current === 'high';
+        if (renderer.shadowMap.enabled !== wantsShadows) {
+          renderer.shadowMap.enabled = wantsShadows;
+          renderer.shadowMap.needsUpdate = true;
         }
+        renderer.render(scene, camera);
 
         frameCount += 1;
         fpsAccum += frameDt;
@@ -1170,7 +1169,7 @@ export const App: React.FC = () => {
           frameCount = 0;
           fpsAccum = 0;
         }
-        if (hudAccum >= 0.05 && tel) {
+        if (hudAccum >= 0.10 && tel) {
           setTelemetry(tel);
           setLiveInput(latestInput);
           setPlayerPosState({ x: pInterp.x, y: pInterp.y, z: pInterp.z });
@@ -1201,7 +1200,6 @@ export const App: React.FC = () => {
       inputCtrl.detach();
       netInst.disconnect();
       audioInst.dispose();
-      composer.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);

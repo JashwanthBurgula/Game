@@ -8,7 +8,7 @@ interface MinimapProps {
   remotePositions?: Vec3[];
 }
 
-export const Minimap: React.FC<MinimapProps> = ({
+export const Minimap: React.FC<MinimapProps> = React.memo(({
   track,
   playerPos,
   ghostPos,
@@ -78,4 +78,4 @@ export const Minimap: React.FC<MinimapProps> = ({
       </svg>
     </div>
   );
-};
+});

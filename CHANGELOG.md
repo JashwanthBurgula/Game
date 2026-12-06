@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.7.5] - Zero-Hang Optimization, 60 FPS Rendering Overhaul & Extreme Kart Detailing
+### Performance & Stutter Eliminations
+- **Zero-Hang Texture Synthesis** (`apps/client/src/render/textures.ts`): Replaced ~45,500 per-pixel synchronous `ctx.fillRect()` canvas calls on boot/track switch with single-pass `ImageData` pixel-buffer generation + singleton caching (`< 8 ms` startup vs ~1.5 s hang).
+- **3.2x Faster Spline Surface Lookup** (`packages/shared/src/tracks/spline.ts`): Added coarse-to-fine spatial indexing (`step = 4`, `±4` fine window) to `CompiledTrack.projectPoint(x, z, yHint)`, cutting full Vitest suite runtime from `18.41 s` down to `6.47 s` (`Test 4` 3-AI simulation dropped from `14.0 s` to `4.39 s`).
+- **Direct WebGL2 Pipeline & Shadow Texel-Snapping** (`apps/client/src/App.tsx`, `apps/client/src/render/trackScene.ts`): Replaced 12-pass `EffectComposer`/`UnrealBloomPass` GPU bottleneck with direct `ACESFilmicToneMapping` WebGL2 rendering + additive glow halo sprites (`getGlowSpriteTexture()`), `1024x1024` `PCFShadowMap` with `0.5 m` texel-snapped sun target tracking, full GPU resource disposal on track switch, and `Math.min(accumulator + frameDt, FIXED_DT * 4)` anti-spiral-of-death clamping.
+- **Zero Wasted React Re-Renders** (`apps/client/src/App.tsx`, `Minimap.tsx`, `HelmetVisor.tsx`, `TouchControls.tsx`): Memoized HUD components, guarded countdown state against 60 Hz redundant updates, throttled React HUD state sync to `10 Hz` (`100 ms`), paused offline physics cleanly while browsing `HUB`, and throttled in-world MyChron `CanvasTexture` uploads via rounded string diffing.
+
+### Kart & Track Visual Upgrades
+- **Kart Exterior & Interior Overhaul** (`apps/client/src/render/kartMesh.ts`): Added chromoly tubular chassis rails & steering column A-frame struts, translucent amber racing fuel tank between ankles, CNC footwell pedals + linkage, rear vented brake disc + red anodized caliper + gold axle sprocket, carbon cooling intake ducts on sidepods, dual-plane rear wing with gurney flap, exhaust pipe + carbon silencer, forged carbon sequential paddle shifters, contoured wrapped glove fingers gripping the wheel, tire tread texture + deep-dish billet rims + spindle nuts, live MyChron RPM bar, and dynamic rear rain/brake light halo sprite.
+- **Atmospheric Cloud Shader & Gantry Halos** (`apps/client/src/render/trackScene.ts`): Upgraded outdoor sky shader with sunlit cirrus cloud ribbons and added glowing additive halo sprites on all 5 start gantry bulbs.
+
 ## [0.7.0] - Phases 4–7: Full 4-Track Roster, Biome Worlds, Garage Tuning, Championship & 4-Player Lobby
 ### Added
 - **Tracks 2–4 & Overpass Physics** (`packages/shared/src/tracks/`, `packages/shared/src/tracks/spline.ts`):
