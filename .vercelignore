@@ -1,0 +1,7 @@
+.git
+sample1.mp4
+Sample2.mp4
+coverage
+playwright-report
+test-results
+*.log

@@ -299,41 +299,69 @@ function sendImmediate(ws: WebSocket, msg: ServerToClientMsg): void {
   }
 }
 
-async function main(): Promise<void> {
-  await initPhysics();
+let initPromise: Promise<void> | null = null;
+let loopStarted = false;
 
-  for (const track of Object.values(TRACKS_BY_ID)) {
-    trackTrimeshes.set(track.def.id as TrackId, track.buildBarrierTrimesh());
+async function ensureInitialized(): Promise<void> {
+  if (!initPromise) {
+    initPromise = (async () => {
+      await initPhysics();
+      for (const track of Object.values(TRACKS_BY_ID)) {
+        trackTrimeshes.set(track.def.id as TrackId, track.buildBarrierTrimesh());
+      }
+      startSimulationLoop();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
+  await initPromise;
+}
 
-  const server = http.createServer((req, res) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    if (req.url === '/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(
-        JSON.stringify({
-          status: 'ok',
-          protocolVersion: PROTOCOL_VERSION,
-          physicsVersion: PHYSICS_VERSION,
-          rooms: rooms.size,
-        })
-      );
-      return;
-    }
-    res.writeHead(404);
-    res.end('Not Found');
-  });
+export const server = http.createServer((req, res) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  const pathname = (req.url ?? '/').split('?')[0];
+  if (pathname === '/health' || pathname === '/api/health') {
+    void ensureInitialized()
+      .then(() => {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            status: 'ok',
+            protocolVersion: PROTOCOL_VERSION,
+            physicsVersion: PHYSICS_VERSION,
+            rooms: rooms.size,
+          })
+        );
+      })
+      .catch((err) => {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'error', error: String(err) }));
+      });
+    return;
+  }
+  if (pathname === '/ws' || pathname === '/api/ws') {
+    void ensureInitialized();
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ status: 'ok', service: 'apex-kart-ws', rooms: rooms.size }));
+    return;
+  }
+  res.writeHead(404);
+  res.end('Not Found');
+});
 
-  const wss = new WebSocketServer({ server });
+const wss = new WebSocketServer({ server });
 
-  wss.on('connection', (ws) => {
-    let boundRoom: Room | null = null;
-    let boundPlayer: PlayerConn | null = null;
+wss.on('connection', (ws) => {
+  let boundRoom: Room | null = null;
+  let boundPlayer: PlayerConn | null = null;
+  let readyForMessages = false;
+  const earlyMessages: string[] = [];
 
-    ws.on('message', (data) => {
-      let msg: ClientToServerMsg;
-      try {
-        msg = JSON.parse(data.toString()) as ClientToServerMsg;
+  const handleRawMessage = (rawText: string): void => {
+    let msg: ClientToServerMsg;
+    try {
+      msg = JSON.parse(rawText) as ClientToServerMsg;
       } catch {
         return;
       }
@@ -566,7 +594,33 @@ async function main(): Promise<void> {
           applyInput();
         }
       }
+    };
+
+    ws.on('message', (data) => {
+      const rawText = data.toString();
+      if (!readyForMessages) {
+        earlyMessages.push(rawText);
+        return;
+      }
+      handleRawMessage(rawText);
     });
+
+    void ensureInitialized()
+      .then(() => {
+        if (ws.readyState !== ws.OPEN) {
+          earlyMessages.length = 0;
+          return;
+        }
+        readyForMessages = true;
+        for (const buffered of earlyMessages) {
+          handleRawMessage(buffered);
+        }
+        earlyMessages.length = 0;
+      })
+      .catch((err) => {
+        console.error('[apex-server] init failed during ws connect:', err);
+        ws.close(1011, 'Server initialization failed');
+      });
 
     ws.on('close', () => {
       if (boundRoom && boundPlayer) {
@@ -585,6 +639,10 @@ async function main(): Promise<void> {
       }
     });
   });
+
+function startSimulationLoop(): void {
+  if (loopStarted) return;
+  loopStarted = true;
 
   const TICK_MS = 1000 / 60;
   const SNAP_INTERVAL_MS = 1000 / SNAPSHOT_RATE_HZ;
@@ -792,13 +850,19 @@ async function main(): Promise<void> {
       }
     }
   }, 4);
-
-  server.listen(PORT, () => {
-    console.log(`[apex-server] listening on http://localhost:${PORT} (ws://localhost:${PORT})`);
-  });
 }
 
-main().catch((err) => {
-  console.error('[apex-server] fatal error:', err);
-  process.exit(1);
-});
+export default server;
+
+if (!(process.env.VERCEL || process.env.NOW_REGION)) {
+  ensureInitialized()
+    .then(() => {
+      server.listen(PORT, () => {
+        console.log(`[apex-server] listening on http://localhost:${PORT} (ws://localhost:${PORT})`);
+      });
+    })
+    .catch((err) => {
+      console.error('[apex-server] fatal error:', err);
+      process.exit(1);
+    });
+}

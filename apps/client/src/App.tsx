@@ -563,9 +563,17 @@ export const App: React.FC = () => {
   const connectWsRoom = useCallback(
     (targetCode: string, lobbyMode: boolean) => {
       audioRef.current.unlock();
+      const isLocalViteDev =
+        window.location.port === '5173' &&
+        (window.location.hostname === 'localhost' ||
+          window.location.hostname === '127.0.0.1' ||
+          /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname));
+      const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
       const wsUrl =
         import.meta.env.VITE_WS_URL ||
-        `${window.location.protocol === 'https:' ? 'wss' : 'ws'}://${window.location.hostname}:3001`;
+        (isLocalViteDev
+          ? `${wsProtocol}://${window.location.hostname}:3001`
+          : `${wsProtocol}://${window.location.host}/ws`);
       const chosenKart = kartIdRef.current;
 
       netRef.current.connect({
