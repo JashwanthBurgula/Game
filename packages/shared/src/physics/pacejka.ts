@@ -16,6 +16,7 @@ export interface TireInput {
   pressurePsi: number;
   camberDeg: number; // signed relative to outside lean
   nominalWheelLoadN?: number;
+  latStiffnessScale?: number;
 }
 
 export interface TireForceOutput {
@@ -88,16 +89,16 @@ export function computeTireForces(input: TireInput): TireForceOutput {
   const E_lon = input.pacejkaE;
   const pureLonNorm = magicFormula(kappa, B_lon, C_lon, E_lon);
 
-  // Lateral magic formula (tan(alpha) scaled to ~rad peak around 6..10 deg)
+  // Lateral magic formula (tan(alpha) scaled to ~rad peak around 9..11 deg; C_lat <= 1.28 gives progressive plateau instead of sudden drift snap)
   const alpha = clamp(input.slipAngleRad, -1.35, 1.35);
-  const B_lat = input.pacejkaB * 0.92;
-  const C_lat = Math.min(input.pacejkaC, 1.42);
+  const B_lat = input.pacejkaB * 0.96 * (input.latStiffnessScale ?? 1.0);
+  const C_lat = Math.min(input.pacejkaC, 1.28);
   const E_lat = input.pacejkaE;
   const pureLatNorm = -magicFormula(Math.tan(alpha), B_lat, C_lat, E_lat);
 
   // Combined slip via friction ellipse weighting
-  const peakKappa = 0.14;
-  const peakTanAlpha = 0.16;
+  const peakKappa = 0.16;
+  const peakTanAlpha = 0.20;
   const sLon = kappa / peakKappa;
   const sLat = Math.tan(alpha) / peakTanAlpha;
   const sTotal = Math.hypot(sLon, sLat);
@@ -116,8 +117,8 @@ export function computeTireForces(input: TireInput): TireForceOutput {
       lonForceN *= scale * (0.92 + 0.08 * weightLon);
       latForceN *= scale * (0.92 + 0.08 * weightLat);
     } else if (sTotal > 1.0) {
-      // Even below maxForce (past peak dropoff), combined slip reduces lateral capacity under heavy braking/wheelspin
-      const combinedCap = maxForce * clamp(1.0 - 0.25 * Math.min(1.0, Math.abs(sLon) * Math.abs(sLat)), 0.65, 1.0);
+      // Moderate combined-slip capacity reduction under heavy braking/wheelspin without abrupt tail-snap
+      const combinedCap = maxForce * clamp(1.0 - 0.18 * Math.min(1.0, Math.abs(sLon) * Math.abs(sLat)), 0.78, 1.0);
       const curMag = Math.hypot(lonForceN, latForceN);
       if (curMag > combinedCap) {
         const s = combinedCap / curMag;

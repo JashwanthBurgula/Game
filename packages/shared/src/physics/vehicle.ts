@@ -95,6 +95,9 @@ export interface GroundSample {
   groundY: number;
   normal: Vec3;
   surface: SurfaceType;
+  barrierPenetrationM?: number;
+  barrierInwardNormal?: Vec3;
+  trackTangent?: Vec3;
 }
 
 export type GroundQueryFn = (x: number, y: number, z: number) => GroundSample;
@@ -251,12 +254,18 @@ export class KartWorld {
       true
     );
 
-    // Chassis collider sits above ground (~9 cm clearance) for bumper/kart-to-kart/barrier contacts
-    const colDesc = RAPIER.ColliderDesc.cuboid(width * 0.44, 0.08, length * 0.48)
+    // Rounded chassis collider prevents sharp box corners snagging against curved barrier seams
+    // Note: in Rapier roundCuboid, borderRadius adds to half-extents (total hy = 0.04 + 0.04 = 0.08 m)
+    const colDesc = RAPIER.ColliderDesc.roundCuboid(
+      width * 0.43,
+      0.04,
+      length * 0.46,
+      0.04
+    )
       .setTranslation(0, 0.02, -0.05)
       .setMass(0)
-      .setRestitution(0.32)
-      .setFriction(0.15);
+      .setRestitution(0.28)
+      .setFriction(0.05);
     const collider = this.world.createCollider(colDesc, body);
 
     const eqComp = (totalMass * GRAVITY_MPS2) / (4 * config.wheelSpringK);
@@ -470,11 +479,21 @@ export class KartWorld {
     const localRight = rotateVecByQuat({ x: 1, y: 0, z: 0 }, rot);
     const forwardSpeed = dot3(linvel, localFwd);
 
-    // 1. Speed-sensitive steering rate limiter
+    // 1. Speed-sensitive steering limit & caster self-aligning countersteer
     const speedRatio = clamp(speedMps / 30, 0, 1);
     const steerRate = lerp(config.steerRateBaseRadS, config.steerRateHighSpeedRadS, speedRatio);
-    const maxSteerAtSpeed = config.maxSteerRad * lerp(1.0, 0.58, speedRatio);
-    const targetSteer = clamp(input.steer, -1, 1) * maxSteerAtSpeed;
+    const steerLimitScale = clamp(lerp(1.0, 0.30, clamp((speedMps - 6) / 27, 0, 1)), 0.28, 1.0);
+    const maxSteerAtSpeed = config.maxSteerRad * steerLimitScale;
+    const latVel = dot3(linvel, localRight);
+    const rawBeta = speedMps > 4.0 ? Math.atan2(latVel, Math.max(2.0, Math.abs(forwardSpeed))) : 0;
+    const excessBeta = Math.abs(rawBeta) > 0.11 ? Math.sign(rawBeta) * (Math.abs(rawBeta) - 0.11) : 0;
+    const casterScale = clamp(tuning.casterDeg / 12, 0.6, 1.3);
+    const countersteerAssist = clamp(excessBeta * 0.42 * casterScale, -0.15, 0.15);
+    const targetSteer = clamp(
+      input.steer * maxSteerAtSpeed + countersteerAssist,
+      -maxSteerAtSpeed,
+      maxSteerAtSpeed
+    );
     kart.steerAngleRad = moveTowards(kart.steerAngleRad, targetSteer, steerRate * dt);
 
     // 2. Drivetrain step (edge-triggered shifts)
@@ -550,15 +569,16 @@ export class KartWorld {
     // Steer > 0 (turning right): outside is LEFT (-X), inside is RIGHT (+X).
     // Steer < 0 (turning left): outside is RIGHT (+X), inside is LEFT (-X).
     const casterFactor = Math.sin((tuning.casterDeg * Math.PI) / 180);
-    const steerFrac = clamp(Math.abs(kart.steerAngleRad) / Math.max(0.08, config.maxSteerRad * 0.36), 0, 1.4);
+    // Inside-rear chassis jacking activates progressively on deep loaded turn-in (> ~6 deg wheel angle)
+    const steerFrac = clamp((Math.abs(kart.steerAngleRad) - 0.105) / Math.max(0.05, config.maxSteerRad * 0.16), 0, 1.45);
     const latGMag = Math.abs(kart.prevLatG);
     const jackHeightM =
       steerFrac *
       casterFactor *
-      (0.65 + 1.05 * clamp(latGMag, 0, 1.8)) *
+      (0.60 + 1.05 * clamp(latGMag, 0, 1.8)) *
       config.chassisTorsionalFlex *
       (0.45 + 0.55 * tuning.rearAxleStiffness) *
-      0.072;
+      0.078;
 
     const turningRight = kart.steerAngleRad > 0.01;
     const turningLeft = kart.steerAngleRad < -0.01;
@@ -575,9 +595,9 @@ export class KartWorld {
       if (turningRight || turningLeft) {
         const isOutside = (turningRight && m.isLeft) || (turningLeft && !m.isLeft);
         if (!m.isFront) {
-          jackOffsetM = isOutside ? jackHeightM * 0.45 : -jackHeightM;
+          jackOffsetM = isOutside ? jackHeightM * 0.32 : -jackHeightM;
         } else {
-          jackOffsetM = isOutside ? jackHeightM * 0.65 : -jackHeightM * 0.25;
+          jackOffsetM = isOutside ? jackHeightM * 0.55 : -jackHeightM * 0.22;
         }
       }
 
@@ -734,12 +754,16 @@ export class KartWorld {
       // Signed effective camber
       const camberSigned = m.isLeft ? tuning.camberFrontDeg : -tuning.camberFrontDeg;
 
+      // Staggered kart tires: wider rear slicks keep longitudinal traction intact while boosting rear lateral stiffness & balance
+      const nominalMu = config.tireNominalMu * (m.isFront ? 0.91 : 1.02);
+      const latStiffnessScale = m.isFront ? 0.94 : 1.18;
+
       const tireOut = computeTireForces({
         normalLoadN: wc.normalLoadN,
         slipRatio,
         slipAngleRad,
         surfaceGrip: surf.gripMultiplier,
-        nominalMu: config.tireNominalMu,
+        nominalMu,
         loadSensitivity: config.tireLoadSensitivity,
         pacejkaB: config.pacejkaB,
         pacejkaC: config.pacejkaC,
@@ -749,6 +773,7 @@ export class KartWorld {
         tireWear: kart.wheelWear[m.idx]!,
         pressurePsi: m.isFront ? tuning.tirePressureFrontPsi : tuning.tirePressureRearPsi,
         camberDeg: m.isFront ? camberSigned : 0,
+        latStiffnessScale,
       });
 
       // Rolling resistance + smooth low-speed stop friction
@@ -820,7 +845,7 @@ export class KartWorld {
       });
     }
 
-    // 6. Integrate Solid Rear Axle (RL + RR coupled together!)
+    // 6. Integrate Solid Rear Axle (RL + RR coupled together!) + controlled reverse when stopped
     const rearAxleInertia = 0.055;
     const reflectedEngineInertia =
       kart.drivetrain.clutchEngagement > 0.96
@@ -829,31 +854,99 @@ export class KartWorld {
     const effectiveAxleInertia = rearAxleInertia + reflectedEngineInertia;
     const rearBrakeTorque = brakeInput * config.maxBrakeTorqueRearNm * rearBrakeShare;
 
-    kart.drivetrain.rearAxleOmega = this.integrateSolidAxle(
-      kart.drivetrain.rearAxleOmega,
-      dtResult.driveTorqueAtAxleNm + rearTireReactionTorqueNm,
-      rearBrakeTorque,
-      effectiveAxleInertia,
-      dt
-    );
+    const reversing =
+      brakeInput > 0.35 &&
+      input.throttle < 0.05 &&
+      forwardSpeed < 0.12 &&
+      forwardSpeed > -3.6;
 
-    // Prevent backward rolling when braking from standstill
-    if (brakeInput > 0.1 && Math.abs(forwardSpeed) < 0.25 && input.throttle < 0.05) {
-      kart.drivetrain.rearAxleOmega = 0;
-      kart.drivetrain.frontWheelOmegaL = 0;
-      kart.drivetrain.frontWheelOmegaR = 0;
+    if (reversing) {
+      const revTorque = -95 * brakeInput;
+      kart.drivetrain.rearAxleOmega = this.integrateSolidAxle(
+        kart.drivetrain.rearAxleOmega,
+        revTorque + rearTireReactionTorqueNm,
+        0,
+        effectiveAxleInertia,
+        dt
+      );
+    } else {
+      kart.drivetrain.rearAxleOmega = this.integrateSolidAxle(
+        kart.drivetrain.rearAxleOmega,
+        dtResult.driveTorqueAtAxleNm + rearTireReactionTorqueNm,
+        rearBrakeTorque,
+        effectiveAxleInertia,
+        dt
+      );
+
+      // Prevent backward rolling when braking from standstill
+      if (brakeInput > 0.1 && Math.abs(forwardSpeed) < 0.25 && input.throttle < 0.05) {
+        kart.drivetrain.rearAxleOmega = 0;
+        kart.drivetrain.frontWheelOmegaL = 0;
+        kart.drivetrain.frontWheelOmegaR = 0;
+      }
     }
 
-    // Prevent chassis from clipping below analytical ground on extreme bumps/landings
+    // Progressive yaw-rate damping only beyond normal cornering slip (> 12.5 deg) to prevent snap 180 spins
+    if (speedMps > 6.0 && Math.abs(rawBeta) > 0.22) {
+      const spinStrength = clamp((Math.abs(rawBeta) - 0.22) * 3.5, 0, 1);
+      body.addTorque({ x: 0, y: -angvel.y * totalMass * 0.16 * spinStrength, z: 0 }, true);
+    }
+
+    // Floor clamp + elastic low-friction barrier deflection (prevents wall-wedging & trapping)
     if (this.groundQuery) {
       const cGs = this.groundQuery(pos.x, pos.y, pos.z);
+      let nextPos = pos;
+      let nextVel = linvel;
+      let posChanged = false;
+      let velChanged = false;
+
       const minChassisY = cGs.groundY + 0.085;
-      if (pos.y < minChassisY) {
-        body.setTranslation({ x: pos.x, y: minChassisY, z: pos.z }, true);
-        if (linvel.y < 0) {
-          body.setLinvel({ x: linvel.x, y: 0, z: linvel.z }, true);
+      if (nextPos.y < minChassisY) {
+        nextPos = { x: nextPos.x, y: minChassisY, z: nextPos.z };
+        posChanged = true;
+        if (nextVel.y < 0) {
+          nextVel = { x: nextVel.x, y: 0, z: nextVel.z };
+          velChanged = true;
         }
       }
+
+      if (cGs.barrierPenetrationM && cGs.barrierPenetrationM > 0 && cGs.barrierInwardNormal) {
+        const inN = cGs.barrierInwardNormal;
+        const pen = cGs.barrierPenetrationM;
+        const pushDist = Math.min(pen, 0.95) * 0.45 + Math.max(0, pen - 0.28);
+        if (pushDist > 0.001) {
+          nextPos = {
+            x: nextPos.x + inN.x * pushDist,
+            y: nextPos.y,
+            z: nextPos.z + inN.z * pushDist,
+          };
+          posChanged = true;
+        }
+
+        const vInward = dot3(nextVel, inN);
+        const tangentVel = sub3(nextVel, scale3(inN, vInward));
+        const minEscapeV = clamp(speedMps * 0.22, 1.35, 3.8);
+        const targetInward = vInward < minEscapeV ? Math.max(minEscapeV, -vInward * 0.36) : vInward;
+        nextVel = add3(scale3(tangentVel, 0.975), scale3(inN, targetInward));
+        velChanged = true;
+
+        // Un-wedge kart yaw toward track flow / inward exit (cross3(localFwd, desired).y matches Rapier +Y angvel sign)
+        const desiredHeading = cGs.trackTangent
+          ? norm3(add3(cGs.trackTangent, scale3(inN, 0.45)))
+          : inN;
+        const alignCrossY = localFwd.z * desiredHeading.x - localFwd.x * desiredHeading.z;
+        body.setAngvel(
+          {
+            x: angvel.x * 0.85,
+            y: lerp(angvel.y, clamp(alignCrossY * 3.8, -2.2, 2.2), clamp(pen * 2.5, 0.15, 0.65)),
+            z: angvel.z * 0.85,
+          },
+          true
+        );
+      }
+
+      if (posChanged) body.setTranslation(nextPos, true);
+      if (velChanged) body.setLinvel(nextVel, true);
     }
 
     // 7. Aerodynamic drag & downforce

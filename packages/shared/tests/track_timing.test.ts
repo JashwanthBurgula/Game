@@ -227,4 +227,83 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
     expect(ranked[0]!.pointsAwarded).toBe(CHAMPIONSHIP_POINTS[0]);
     expect(ranked[1]!.pointsAwarded).toBe(CHAMPIONSHIP_POINTS[1]);
   });
+
+  it('7. High-speed turn-in resists excessive drift and painted FIA apron keeps tarmac grip', () => {
+    // Painted green runoff apron outside white line matches visual shoulder width (not icy grass!)
+    const apronPt = SUNRISE_CIRCUIT.sampleAtS(100);
+    const apronProj = SUNRISE_CIRCUIT.projectPoint(
+      apronPt.pos.x + apronPt.right.x * (apronPt.widthM * 0.5 + 1.2),
+      apronPt.pos.z + apronPt.right.z * (apronPt.widthM * 0.5 + 1.2)
+    );
+    expect(apronProj.surface).toBe('painted_line');
+
+    const kw = new KartWorld(
+      (x, y, z) => SUNRISE_CIRCUIT.projectPoint(x, z, y).surface,
+      (x, y, z) => SUNRISE_CIRCUIT.sampleGround(x, y, z)
+    );
+    const cfg = KART_CONFIGS['pro-shifter-kz'];
+    kw.addKart({ id: 'p1', kartId: 'pro-shifter-kz', pos: { x: apronPt.pos.x, y: apronPt.pos.y + cfg.cogHeightM, z: apronPt.pos.z } });
+    // Flat ground check at ~100 km/h with sustained 0.65 steer input (must carve turn without snapping > 18 deg rear slip)
+    const flatKw = new KartWorld();
+    flatKw.addStaticBox({ x: 2000, y: 0.5, z: 2000 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
+    flatKw.addKart({ id: 's1', kartId: 'pro-shifter-kz' });
+    for (let i = 0; i < 30; i++) flatKw.step({ s1: { throttle: 0, brake: 0, steer: 0, shiftUp: false, shiftDown: false } }, FIXED_DT);
+    const snap = flatKw.getKartState('s1')!;
+    snap.linvel = { x: 0, y: 0, z: -27.5 };
+    snap.drivetrain.gear = 5;
+    snap.drivetrain.rearAxleOmega = 27.5 / cfg.rearWheelRadiusM;
+    snap.drivetrain.frontWheelOmegaL = 27.5 / cfg.frontWheelRadiusM;
+    snap.drivetrain.frontWheelOmegaR = 27.5 / cfg.frontWheelRadiusM;
+    flatKw.setKartState('s1', snap);
+
+    let maxRearSlipDeg = 0;
+    for (let i = 0; i < 240; i++) {
+      flatKw.step({ s1: { throttle: 0.85, brake: 0, steer: 0.65, shiftUp: false, shiftDown: false } }, FIXED_DT);
+      const t = flatKw.getKartTelemetry('s1')!;
+      maxRearSlipDeg = Math.max(maxRearSlipDeg, Math.abs(t.wheels[2].slipAngleDeg), Math.abs(t.wheels[3].slipAngleDeg));
+    }
+    const finalTel = flatKw.getKartTelemetry('s1')!;
+    expect(maxRearSlipDeg).toBeLessThan(18);
+    expect(finalTel.speedKmh).toBeGreaterThan(72);
+  });
+
+  it('8. Glancing barrier impact smoothly deflects kart back inward without wall-pinning', () => {
+    const kw = new KartWorld(
+      (x, y, z) => SUNRISE_CIRCUIT.projectPoint(x, z, y).surface,
+      (x, y, z) => SUNRISE_CIRCUIT.sampleGround(x, y, z)
+    );
+    const mesh = SUNRISE_CIRCUIT.buildBarrierTrimesh();
+    kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.22, 0.08);
+    const cfg = KART_CONFIGS['pro-shifter-kz'];
+
+    const t1 = SUNRISE_CIRCUIT.sampleAtS(SUNRISE_CIRCUIT.totalLengthM * 0.16);
+    const edgeLat = -(t1.widthM * 0.5 + 5.85); // against outer left barrier in T1
+    const wallYaw = Math.atan2(-t1.tangent.x, -t1.tangent.z) + 0.22; // angled toward left wall
+    kw.addKart({
+      id: 'w1',
+      kartId: 'pro-shifter-kz',
+      pos: {
+        x: t1.pos.x + t1.right.x * edgeLat,
+        y: t1.pos.y + cfg.cogHeightM + 0.02,
+        z: t1.pos.z + t1.right.z * edgeLat,
+      },
+      yawRad: wallYaw,
+    });
+    const st = kw.getKartState('w1')!;
+    const v0 = 24;
+    st.linvel = { x: -Math.sin(wallYaw) * v0, y: 0, z: -Math.cos(wallYaw) * v0 };
+    st.drivetrain.gear = 4;
+    st.drivetrain.rearAxleOmega = v0 / cfg.rearWheelRadiusM;
+    kw.setKartState('w1', st);
+
+    // Steer right (away from left wall) on throttle for 1.5 s -> must bounce inward & escape cleanly
+    for (let i = 0; i < 180; i++) {
+      kw.step({ w1: { throttle: 0.9, brake: 0, steer: 0.75, shiftUp: false, shiftDown: false } }, FIXED_DT);
+    }
+    const endPose = kw.getKartPose('w1')!;
+    const endProj = SUNRISE_CIRCUIT.projectPoint(endPose.pos.x, endPose.pos.z, endPose.pos.y);
+    const endTel = kw.getKartTelemetry('w1')!;
+    expect(Math.abs(endProj.lateralOffsetM)).toBeLessThan(t1.widthM * 0.5 + 4.8);
+    expect(endTel.speedKmh).toBeGreaterThan(55);
+  });
 });

@@ -495,16 +495,7 @@ export function buildTrackScene(
     }
   }
 
-  // 2. Painted Asphalt Runoff Aprons (Biome themed!)
-  const greenApronGeo = buildRibbonGeometry(
-    track,
-    (i) => {
-      const hw = track.samples[i]!.widthM * 0.5;
-      return [-hw - 2.3, hw + 2.3, -0.014];
-    },
-    2,
-    120
-  );
+  // 2. Painted Asphalt Runoff Aprons (shoulder-only strips -> cuts center-screen PBR overdraw by 3x)
   const greenApronMat = new THREE.MeshStandardMaterial({
     color:
       theme === 'warehouse'
@@ -517,28 +508,51 @@ export function buildTrackScene(
     roughness: weather === 'wet' ? 0.35 : 0.72,
     metalness: 0.08,
   });
-  const greenApronMesh = new THREE.Mesh(greenApronGeo, greenApronMat);
-  greenApronMesh.receiveShadow = true;
-  group.add(greenApronMesh);
+  const apronGeos: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    const g = buildRibbonGeometry(
+      track,
+      (i) => {
+        const hw = track.samples[i]!.widthM * 0.5;
+        return side < 0 ? [-hw - 2.35, -hw + 0.05, -0.008] : [hw - 0.05, hw + 2.35, -0.008];
+      },
+      1,
+      120
+    );
+    apronGeos.push(g.index ? g.toNonIndexed() : g);
+  }
+  const mergedApron = mergeGeometries(apronGeos, false);
+  for (const g of apronGeos) g.dispose();
+  if (mergedApron) {
+    const greenApronMesh = new THREE.Mesh(mergedApron, greenApronMat);
+    greenApronMesh.receiveShadow = true;
+    group.add(greenApronMesh);
+  }
 
-  // Outer shoulder runoff ribbon
-  const runoffGeo = buildRibbonGeometry(
-    track,
-    (i) => {
-      const hw = track.samples[i]!.widthM * 0.5;
-      return [-hw - 7.2, hw + 7.2, -0.032];
-    },
-    3,
-    110
-  );
-  const runoffMesh = new THREE.Mesh(
-    runoffGeo,
-    isIndoor
-      ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.7 })
-      : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 })
-  );
-  runoffMesh.receiveShadow = true;
-  group.add(runoffMesh);
+  // Outer shoulder runoff ribbons (side-only strips outside painted apron)
+  const runoffMat = isIndoor
+    ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.7 })
+    : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 });
+  const runoffGeos: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1]) {
+    const g = buildRibbonGeometry(
+      track,
+      (i) => {
+        const hw = track.samples[i]!.widthM * 0.5;
+        return side < 0 ? [-hw - 7.2, -hw - 2.28, -0.024] : [hw + 2.28, hw + 7.2, -0.024];
+      },
+      1.5,
+      110
+    );
+    runoffGeos.push(g.index ? g.toNonIndexed() : g);
+  }
+  const mergedRunoff = mergeGeometries(runoffGeos, false);
+  for (const g of runoffGeos) g.dispose();
+  if (mergedRunoff) {
+    const runoffMesh = new THREE.Mesh(mergedRunoff, runoffMat);
+    runoffMesh.receiveShadow = true;
+    group.add(runoffMesh);
+  }
 
   // 3. Main Asphalt Road + Rubberized Dark Racing Groove
   const roadGeo = buildRibbonGeometry(

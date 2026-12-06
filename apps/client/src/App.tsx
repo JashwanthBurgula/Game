@@ -1225,11 +1225,11 @@ export const App: React.FC = () => {
         if (wallFpsAccum >= 0.5) {
           const trueFps = Math.round(frameCount / wallFpsAccum);
           setFps(trueFps);
-          if (trueFps < 34 && !shadowsForcedOff) {
+          if (trueFps < 34 && (!shadowsForcedOff || trueFps < 22)) {
             lowFpsStrikes += 1;
             if (lowFpsStrikes >= 3) {
               shadowsForcedOff = true;
-              renderer.setPixelRatio(1);
+              renderer.setPixelRatio(trueFps < 22 ? 0.75 : 1);
             }
           } else {
             lowFpsStrikes = 0;

@@ -285,16 +285,20 @@ export class CompiledTrack {
     }
 
     const onTrack = Math.abs(latOffset) <= halfW + 0.5;
+    const isWarehouse = this.def.theme === 'warehouse';
     if (latOffset < -halfW && latOffset >= -halfW - kerbs.left && kerbs.left > 0) {
       surface = 'kerb';
     } else if (latOffset > halfW && latOffset <= halfW + kerbs.right && kerbs.right > 0) {
       surface = 'kerb';
     } else if (Math.abs(Math.abs(latOffset) - halfW) <= 0.16) {
       surface = 'painted_line';
-    } else if (Math.abs(latOffset) > halfW + 3.4) {
-      surface = 'gravel';
-    } else if (Math.abs(latOffset) > halfW + 0.2) {
-      surface = 'grass';
+    } else if (Math.abs(latOffset) > halfW + 5.2) {
+      surface = isWarehouse ? 'cobblestone' : 'gravel';
+    } else if (Math.abs(latOffset) > halfW + 2.35) {
+      surface = isWarehouse ? 'painted_line' : 'grass';
+    } else if (Math.abs(latOffset) > halfW + 0.16) {
+      // Matches painted FIA runoff apron rendered at [-halfW-2.3, halfW+2.3]
+      surface = 'painted_line';
     }
 
     return {
@@ -372,14 +376,32 @@ export class CompiledTrack {
     groundY: number;
     normal: Vec3;
     surface: SurfaceType;
+    barrierPenetrationM: number;
+    barrierInwardNormal: Vec3;
+    trackTangent: Vec3;
   } {
     const proj = this.projectPoint(x, z, y);
     const halfW = proj.widthM * 0.5;
     const clampedLat = clamp(proj.lateralOffsetM, -halfW - 7.0, halfW + 7.0);
+    // Barrier buffer starts just inside tire stacks / sponsor wall so karts glide cleanly off walls
+    const wallEnvelopeM = halfW + 5.7;
+    const absLat = Math.abs(proj.lateralOffsetM);
+    const barrierPenetrationM = Math.max(0, absLat - wallEnvelopeM);
+    const inwardSign = proj.lateralOffsetM >= 0 ? -1 : 1;
+    const rx = proj.sample.right.x;
+    const rz = proj.sample.right.z;
+    const rLen = Math.hypot(rx, rz) || 1;
     return {
       groundY: proj.sample.pos.y + clampedLat * proj.sample.right.y,
       normal: proj.sample.up,
       surface: proj.surface,
+      barrierPenetrationM,
+      barrierInwardNormal: {
+        x: (rx / rLen) * inwardSign,
+        y: 0,
+        z: (rz / rLen) * inwardSign,
+      },
+      trackTangent: proj.sample.tangent,
     };
   }
 

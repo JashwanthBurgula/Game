@@ -94,7 +94,7 @@ export class AiKartDriver {
       }
     }
 
-    const maxLatAccel = cfg.tireNominalMu * 9.81 * 0.64 * diff.pace;
+    const maxLatAccel = cfg.tireNominalMu * 9.81 * 0.70 * diff.pace;
     const targetCornerSpeed =
       maxAheadCurv > 0.005 ? Math.sqrt(maxLatAccel / maxAheadCurv) : 45;
     const speedExcess = speedMps - targetCornerSpeed * diff.brakeMargin;
