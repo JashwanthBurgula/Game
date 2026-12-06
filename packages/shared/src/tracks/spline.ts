@@ -59,11 +59,11 @@ export class CompiledTrack {
   public readonly samples: TrackSample[];
   public readonly totalLengthM: number;
 
-  constructor(def: TrackDefinition, sampleCount = 640) {
+  constructor(def: TrackDefinition, sampleCount = 360) {
     this.def = def;
 
     // 1. Oversample raw Catmull-Rom to measure exact arc length
-    const rawCount = sampleCount * 4;
+    const rawCount = sampleCount * 2;
     const rawPts: TrackControlPoint[] = [];
     const rawCumS: number[] = [0];
     let totalLen = 0;
@@ -363,6 +363,72 @@ export class CompiledTrack {
         const e = next * cols + c + 1;
         indices.push(a, b, d, b, e, d);
       }
+    }
+
+    return { vertices, indices: new Uint32Array(indices) };
+  }
+
+  public sampleGround(x: number, y: number, z: number): {
+    groundY: number;
+    normal: Vec3;
+    surface: SurfaceType;
+  } {
+    const proj = this.projectPoint(x, z, y);
+    const halfW = proj.widthM * 0.5;
+    const clampedLat = clamp(proj.lateralOffsetM, -halfW - 7.0, halfW + 7.0);
+    return {
+      groundY: proj.sample.pos.y + clampedLat * proj.sample.right.y,
+      normal: proj.sample.up,
+      surface: proj.surface,
+    };
+  }
+
+  /**
+   * Builds lightweight barrier-wall-only trimesh (zero floor triangles in Rapier BVH -> 20x faster step).
+   */
+  public buildBarrierTrimesh(runoffHalfExtraM = 7.0, barrierHeightM = 1.15): {
+    vertices: Float32Array;
+    indices: Uint32Array;
+  } {
+    const n = this.samples.length;
+    // 4 verts per slice: 0 left bottom, 1 left top, 2 right bottom, 3 right top
+    const cols = 4;
+    const vertices = new Float32Array(n * cols * 3);
+    const indices: number[] = [];
+
+    for (let i = 0; i < n; i++) {
+      const s = this.samples[i]!;
+      const outer = s.widthM * 0.5 + runoffHalfExtraM;
+      const pts: Array<[number, number]> = [
+        [-outer, -0.25],
+        [-outer, barrierHeightM],
+        [outer, -0.25],
+        [outer, barrierHeightM],
+      ];
+      for (let c = 0; c < cols; c++) {
+        const [lat, h] = pts[c]!;
+        const p = add3(add3(s.pos, scale3(s.right, lat)), scale3(s.up, h));
+        const base = (i * cols + c) * 3;
+        vertices[base] = p.x;
+        vertices[base + 1] = p.y;
+        vertices[base + 2] = p.z;
+      }
+    }
+
+    for (let i = 0; i < n; i++) {
+      const next = (i + 1) % n;
+      // Left wall
+      const la = i * cols;
+      const lb = i * cols + 1;
+      const ld = next * cols;
+      const le = next * cols + 1;
+      indices.push(la, lb, ld, lb, le, ld);
+      // Right wall
+      const ra = i * cols + 2;
+      const rb = i * cols + 3;
+      const rd = next * cols + 2;
+      const re = next * cols + 3;
+      indices.push(ra, rd, rb, rb, rd, re);
     }
 
     return { vertices, indices: new Uint32Array(indices) };

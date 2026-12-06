@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { add3, scale3, type CompiledTrack, type WeatherCondition } from '@apex/shared';
 import { getGlowSpriteTexture } from './kartMesh.js';
 import { createProvingTextures } from './textures.js';
@@ -393,12 +394,12 @@ export function buildTrackScene(
   sunLight.position.set(55, 72, 45);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
-  sunLight.shadow.camera.near = 5;
-  sunLight.shadow.camera.far = 200;
-  sunLight.shadow.camera.left = -48;
-  sunLight.shadow.camera.right = 48;
-  sunLight.shadow.camera.top = 48;
-  sunLight.shadow.camera.bottom = -48;
+  sunLight.shadow.camera.near = 10;
+  sunLight.shadow.camera.far = 150;
+  sunLight.shadow.camera.left = -32;
+  sunLight.shadow.camera.right = 32;
+  sunLight.shadow.camera.top = 32;
+  sunLight.shadow.camera.bottom = -32;
   sunLight.shadow.bias = -0.0005;
   group.add(sunLight);
   group.add(sunLight.target);
@@ -470,18 +471,27 @@ export function buildTrackScene(
       }
     }
   } else {
-    // Distant hills silhouette for outdoor venues
+    // Distant hills silhouette merged into 1 draw call
     const hillMat = new THREE.MeshStandardMaterial({
       color: theme === 'ridgeline' ? '#14532d' : '#1e4620',
       roughness: 0.95,
     });
+    const hillGeos: THREE.BufferGeometry[] = [];
+    const hDummy = new THREE.Object3D();
     for (let h = 0; h < 14; h++) {
       const ang = (h / 14) * Math.PI * 2;
       const dist = 280 + (h % 3) * 45;
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(55 + (h % 4) * 14, 14, 10), hillMat);
-      hill.scale.set(1.8, theme === 'ridgeline' ? 0.55 : 0.35, 1.4);
-      hill.position.set(55 + Math.cos(ang) * dist, -4, 15 + Math.sin(ang) * dist);
-      group.add(hill);
+      const hg = new THREE.SphereGeometry(55 + (h % 4) * 14, 12, 8);
+      hDummy.scale.set(1.8, theme === 'ridgeline' ? 0.55 : 0.35, 1.4);
+      hDummy.position.set(55 + Math.cos(ang) * dist, -4, 15 + Math.sin(ang) * dist);
+      hDummy.updateMatrix();
+      hg.applyMatrix4(hDummy.matrix);
+      hillGeos.push(hg);
+    }
+    const mergedHills = mergeGeometries(hillGeos, false);
+    for (const hg of hillGeos) hg.dispose();
+    if (mergedHills) {
+      group.add(new THREE.Mesh(mergedHills, hillMat));
     }
   }
 
@@ -544,8 +554,6 @@ export function buildTrackScene(
     roadGeo,
     new THREE.MeshStandardMaterial({
       map: tex.asphaltMap,
-      bumpMap: tex.asphaltBump,
-      bumpScale: 0.018,
       color: weather === 'wet' ? '#94a3b8' : '#ffffff',
       roughness: weather === 'wet' ? 0.24 : weather === 'damp' ? 0.46 : 0.72,
       metalness: weather === 'wet' ? 0.26 : 0.07,
@@ -575,8 +583,9 @@ export function buildTrackScene(
   );
   group.add(grooveMesh);
 
-  // 4. Crisp White Track Edge Lines
+  // 4. Crisp White Track Edge Lines (merged into 1 draw call)
   const whiteLineMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 });
+  const lineGeos: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const lineGeo = buildRibbonGeometry(
       track,
@@ -587,16 +596,21 @@ export function buildTrackScene(
       1,
       60
     );
-    const lineMesh = new THREE.Mesh(lineGeo, whiteLineMat);
-    lineMesh.receiveShadow = true;
-    group.add(lineMesh);
+    lineGeos.push(lineGeo.index ? lineGeo.toNonIndexed() : lineGeo);
+  }
+  const mergedLines = mergeGeometries(lineGeos, false);
+  for (const g of lineGeos) g.dispose();
+  if (mergedLines) {
+    const linesMesh = new THREE.Mesh(mergedLines, whiteLineMat);
+    linesMesh.receiveShadow = true;
+    group.add(linesMesh);
   }
 
-  // 5. 3D FIA Kerbs + Apex Cones (175957!)
+  // 5. 3D FIA Kerbs (merged into 1 draw call) + Apex Cones (1 InstancedMesh)
   const kerbMat = new THREE.MeshStandardMaterial({ map: tex.kerbMap, roughness: 0.58 });
   const n = track.samples.length;
-  const coneGeo = new THREE.CylinderGeometry(0.08, 0.16, 0.52, 10);
-  const coneMat = new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.4 });
+  const kerbGeos: THREE.BufferGeometry[] = [];
+  const conePositions: THREE.Vector3[] = [];
   for (const kz of track.def.kerbs) {
     const startIdx = Math.floor(kz.startFrac * n);
     const endIdx = Math.floor(kz.endFrac * n);
@@ -631,25 +645,43 @@ export function buildTrackScene(
         g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
         g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
         g.setIndex(segIndices);
-        const m = new THREE.Mesh(g, kerbMat);
-        m.receiveShadow = true;
-        group.add(m);
+        kerbGeos.push(g.toNonIndexed());
+        g.dispose();
       }
 
-      // Place an orange apex bollard at the midpoint of the inner kerb (175957)
       const midIdx = Math.floor((startIdx + endIdx) * 0.5) % n;
       const ms = track.samples[midIdx]!;
       const kw = kz.widthM ?? 0.95;
       const bollardOff = side === 'left' ? -ms.widthM * 0.5 - kw * 0.75 : ms.widthM * 0.5 + kw * 0.75;
       const bp = add3(ms.pos, scale3(ms.right, bollardOff));
-      const cone = new THREE.Mesh(coneGeo, coneMat);
-      cone.position.set(bp.x, bp.y + 0.26, bp.z);
-      cone.castShadow = true;
-      group.add(cone);
+      conePositions.push(new THREE.Vector3(bp.x, bp.y + 0.26, bp.z));
     }
   }
+  if (kerbGeos.length > 0) {
+    const mergedKerbs = mergeGeometries(kerbGeos, false);
+    for (const g of kerbGeos) g.dispose();
+    if (mergedKerbs) {
+      const m = new THREE.Mesh(mergedKerbs, kerbMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+  }
+  if (conePositions.length > 0) {
+    const coneInst = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.08, 0.16, 0.52, 8),
+      new THREE.MeshStandardMaterial({ color: '#f97316', roughness: 0.4 }),
+      conePositions.length
+    );
+    const cd = new THREE.Object3D();
+    conePositions.forEach((p, idx) => {
+      cd.position.copy(p);
+      cd.updateMatrix();
+      coneInst.setMatrixAt(idx, cd.matrix);
+    });
+    group.add(coneInst);
+  }
 
-  // 6. Continuous Sponsor Barrier Walls + Chain-Link Catch Fencing (175957 / 180032!)
+  // 6. Continuous Sponsor Barrier Walls + Chain-Link Catch Fencing (static, zero shadow casting overhead)
   const wallMat = new THREE.MeshStandardMaterial({
     map: makeSponsorWallTexture(),
     roughness: 0.45,
@@ -659,7 +691,7 @@ export function buildTrackScene(
   const fenceMat = new THREE.MeshBasicMaterial({
     map: makeFenceTexture(),
     transparent: true,
-    opacity: 0.7,
+    opacity: 0.62,
     side: THREE.DoubleSide,
     depthWrite: false,
   });
@@ -673,7 +705,6 @@ export function buildTrackScene(
       26
     );
     const wallMesh = new THREE.Mesh(wallGeo, wallMat);
-    wallMesh.castShadow = true;
     wallMesh.receiveShadow = true;
     group.add(wallMesh);
 
@@ -717,7 +748,6 @@ export function buildTrackScene(
       d.updateMatrix();
       inst.setMatrixAt(idx, d.matrix);
     });
-    inst.castShadow = true;
     inst.receiveShadow = true;
     group.add(inst);
   };
@@ -941,7 +971,7 @@ export function buildTrackScene(
   tower.add(towerBody);
   const glassDeck = new THREE.Mesh(
     new THREE.BoxGeometry(6.2, 2.2, 7.2),
-    new THREE.MeshPhysicalMaterial({ color: '#0f172a', roughness: 0.08, metalness: 0.85, clearcoat: 1 })
+    new THREE.MeshStandardMaterial({ color: '#0f172a', roughness: 0.12, metalness: 0.85 })
   );
   glassDeck.position.y = 7.4;
   tower.add(glassDeck);
@@ -1040,13 +1070,18 @@ export function buildTrackScene(
     trunks.count = tPlaced;
     crownsA.count = tPlaced;
     crownsB.count = tPlaced;
-    trunks.castShadow = true;
-    crownsA.castShadow = true;
-    crownsB.castShadow = true;
     group.add(trunks);
     group.add(crownsA);
     group.add(crownsB);
   }
+
+  // Disable per-frame matrix recomputation for all static track scenery!
+  group.traverse((obj) => {
+    if (obj !== sunLight && obj !== sunLight.target) {
+      obj.matrixAutoUpdate = false;
+      obj.updateMatrix();
+    }
+  });
 
   return {
     group,

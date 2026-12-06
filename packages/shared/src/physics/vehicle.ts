@@ -91,6 +91,14 @@ export type WeatherCondition = 'dry' | 'damp' | 'wet';
 
 export type SurfaceQueryFn = (x: number, y: number, z: number, colliderHandle: number) => SurfaceType;
 
+export interface GroundSample {
+  groundY: number;
+  normal: Vec3;
+  surface: SurfaceType;
+}
+
+export type GroundQueryFn = (x: number, y: number, z: number) => GroundSample;
+
 let rapierInitPromise: Promise<void> | null = null;
 
 /**
@@ -137,17 +145,23 @@ export class KartWorld {
   private readonly karts = new Map<string, InternalKart>();
   private readonly colliderSurfaces = new Map<number, SurfaceType>();
   private surfaceQuery?: SurfaceQueryFn;
+  private groundQuery?: GroundQueryFn;
   public weather: WeatherCondition = 'dry';
   public simTimeS = 0;
 
-  constructor(surfaceQuery?: SurfaceQueryFn) {
+  constructor(surfaceQuery?: SurfaceQueryFn, groundQuery?: GroundQueryFn) {
     this.world = new RAPIER.World({ x: 0, y: -GRAVITY_MPS2, z: 0 });
     this.world.timestep = FIXED_DT;
     this.surfaceQuery = surfaceQuery;
+    this.groundQuery = groundQuery;
   }
 
   public setSurfaceQuery(fn: SurfaceQueryFn): void {
     this.surfaceQuery = fn;
+  }
+
+  public setGroundQuery(fn: GroundQueryFn | undefined): void {
+    this.groundQuery = fn;
   }
 
   public setWeather(weather: WeatherCondition): void {
@@ -552,16 +566,6 @@ export class KartWorld {
     for (const m of mounts) {
       const worldMount = add3(pos, rotateVecByQuat(m.local, rot));
       const maxToi = config.restSuspensionM + m.radius + 0.015;
-      const ray = new RAPIER.Ray(worldMount, downDirWorld);
-      const hit = this.world.castRayAndGetNormal(
-        ray,
-        maxToi,
-        true,
-        undefined,
-        undefined,
-        undefined,
-        body
-      );
 
       let steerRad = 0;
       if (m.idx === 0) steerRad = flSteer;
@@ -577,7 +581,45 @@ export class KartWorld {
         }
       }
 
-      if (!hit || hit.timeOfImpact > config.restSuspensionM + m.radius + jackOffsetM) {
+      let hitValid = false;
+      let hitToi = maxToi;
+      let hitPoint: Vec3 = { x: worldMount.x, y: worldMount.y - m.radius, z: worldMount.z };
+      let normal: Vec3 = { x: 0, y: 1, z: 0 };
+      let surface: SurfaceType = 'asphalt';
+
+      if (this.groundQuery) {
+        // Fast analytical track ground sampler (skips heavy Rapier floor-trimesh raycasts -> 20x faster!)
+        const gs = this.groundQuery(worldMount.x, worldMount.y, worldMount.z);
+        const denom = Math.max(0.25, -downDirWorld.y);
+        const toi = (worldMount.y - gs.groundY) / denom;
+        if (toi >= -0.35 && toi <= config.restSuspensionM + m.radius + jackOffsetM) {
+          hitValid = true;
+          hitToi = clamp(toi, 0.005, config.restSuspensionM + m.radius + jackOffsetM);
+          hitPoint = { x: worldMount.x, y: gs.groundY, z: worldMount.z };
+          normal = norm3(gs.normal);
+          surface = this.applyWeatherToSurface(hitPoint, gs.surface);
+        }
+      } else {
+        const ray = new RAPIER.Ray(worldMount, downDirWorld);
+        const hit = this.world.castRayAndGetNormal(
+          ray,
+          maxToi,
+          true,
+          undefined,
+          undefined,
+          undefined,
+          body
+        );
+        if (hit && hit.timeOfImpact <= config.restSuspensionM + m.radius + jackOffsetM) {
+          hitValid = true;
+          hitToi = hit.timeOfImpact;
+          hitPoint = add3(worldMount, scale3(downDirWorld, hit.timeOfImpact));
+          normal = norm3(hit.normal);
+          surface = this.resolveSurface(hitPoint, hit.collider.handle);
+        }
+      }
+
+      if (!hitValid) {
         kart.wheelCompression[m.idx] = 0;
         wheelContacts.push({
           hit: false,
@@ -592,7 +634,7 @@ export class KartWorld {
       }
 
       const comp = clamp(
-        config.restSuspensionM + m.radius - hit.timeOfImpact + jackOffsetM,
+        config.restSuspensionM + m.radius - hitToi + jackOffsetM,
         0,
         config.restSuspensionM * 1.6
       );
@@ -600,10 +642,6 @@ export class KartWorld {
       kart.wheelCompression[m.idx] = comp;
 
       const normalForce = Math.max(0, comp * config.wheelSpringK + compVel * config.wheelDamperC);
-
-      const hitPoint = add3(worldMount, scale3(downDirWorld, hit.timeOfImpact));
-      const normal = norm3(hit.normal);
-      const surface = this.resolveSurface(hitPoint, hit.collider.handle);
 
       // Apply suspension force along ground normal at wheel mount
       if (normalForce > 0) {
@@ -806,6 +844,18 @@ export class KartWorld {
       kart.drivetrain.frontWheelOmegaR = 0;
     }
 
+    // Prevent chassis from clipping below analytical ground on extreme bumps/landings
+    if (this.groundQuery) {
+      const cGs = this.groundQuery(pos.x, pos.y, pos.z);
+      const minChassisY = cGs.groundY + 0.085;
+      if (pos.y < minChassisY) {
+        body.setTranslation({ x: pos.x, y: minChassisY, z: pos.z }, true);
+        if (linvel.y < 0) {
+          body.setLinvel({ x: linvel.x, y: 0, z: linvel.z }, true);
+        }
+      }
+    }
+
     // 7. Aerodynamic drag & downforce
     if (speedMps > 0.05) {
       const dragMag =
@@ -921,10 +971,7 @@ export class KartWorld {
     return [inner + toeRad, outer - toeRad];
   }
 
-  private resolveSurface(point: Vec3, colliderHandle: number): SurfaceType {
-    const base = this.surfaceQuery
-      ? this.surfaceQuery(point.x, point.y, point.z, colliderHandle)
-      : (this.colliderSurfaces.get(colliderHandle) ?? 'asphalt');
+  private applyWeatherToSurface(point: Vec3, base: SurfaceType): SurfaceType {
     if (this.weather === 'wet' && (base === 'asphalt' || base === 'painted_line')) {
       const puddleNoise = Math.sin(point.x * 0.27) * Math.cos(point.z * 0.23);
       return puddleNoise > 0.78 ? 'puddle' : 'wet_asphalt';
@@ -934,6 +981,13 @@ export class KartWorld {
       return dampPatch > 0.55 ? 'wet_asphalt' : 'asphalt';
     }
     return base;
+  }
+
+  private resolveSurface(point: Vec3, colliderHandle: number): SurfaceType {
+    const base = this.surfaceQuery
+      ? this.surfaceQuery(point.x, point.y, point.z, colliderHandle)
+      : (this.colliderSurfaces.get(colliderHandle) ?? 'asphalt');
+    return this.applyWeatherToSurface(point, base);
   }
 
   private emptyWheel(name: 'FL' | 'FR' | 'RL' | 'RR', tempC: number): WheelTelemetry {

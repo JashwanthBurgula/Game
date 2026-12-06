@@ -18,10 +18,13 @@ export class KartParticleSystem {
   private readonly mesh: THREE.InstancedMesh;
   private readonly particles: Particle[] = [];
   private cursor = 0;
+  private hadActiveLastFrame = false;
   private readonly dummy = new THREE.Object3D();
+  private readonly tmpWorldW = new THREE.Vector3();
+  private readonly tmpUpVel = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
-    const geo = new THREE.IcosahedronGeometry(0.14, 1);
+    const geo = new THREE.IcosahedronGeometry(0.14, 0);
     const mat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       transparent: true,
@@ -79,6 +82,7 @@ export class KartParticleSystem {
     tel: KartTelemetry,
     wheelLocalOffsets: readonly THREE.Vector3[]
   ): void {
+    let emitted = false;
     if (tel.speedKmh > 10) {
       for (let i = 0; i < 4; i++) {
         const w = tel.wheels[i]!;
@@ -90,33 +94,34 @@ export class KartParticleSystem {
 
         if (Math.random() > (offTrack ? 0.65 : 0.45)) continue;
 
-        const worldW = wheelLocalOffsets[i]!.clone().applyQuaternion(kartQuat).add(kartPos);
-        worldW.y = Math.max(0.05, worldW.y - 0.05);
+        this.tmpWorldW.copy(wheelLocalOffsets[i]!).applyQuaternion(kartQuat).add(kartPos);
+        this.tmpWorldW.y = Math.max(0.05, this.tmpWorldW.y - 0.05);
 
-        const upVel = new THREE.Vector3(
+        this.tmpUpVel.set(
           (Math.random() - 0.5) * 0.9,
           0.35 + Math.random() * 0.6,
           (Math.random() - 0.5) * 0.9
         );
 
         if (w.surface === 'gravel') {
-          this.emit(worldW, upVel, '#b8a990', 0.48, 0.45, 1.8);
+          this.emit(this.tmpWorldW, this.tmpUpVel, '#b8a990', 0.48, 0.45, 1.8);
         } else if (w.surface === 'grass') {
-          this.emit(worldW, upVel, '#5e8242', 0.42, 0.35, 1.4);
+          this.emit(this.tmpWorldW, this.tmpUpVel, '#5e8242', 0.42, 0.35, 1.4);
         } else {
-          this.emit(worldW, upVel, '#e2e8f0', 0.55, 0.4, 2.2);
+          this.emit(this.tmpWorldW, this.tmpUpVel, '#e2e8f0', 0.55, 0.4, 2.2);
         }
+        emitted = true;
       }
     }
 
+    if (!emitted && !this.hadActiveLastFrame) {
+      return;
+    }
+
+    let anyActive = false;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       const p = this.particles[i]!;
-      if (!p.active) {
-        this.dummy.scale.setScalar(0);
-        this.dummy.updateMatrix();
-        this.mesh.setMatrixAt(i, this.dummy.matrix);
-        continue;
-      }
+      if (!p.active) continue;
 
       p.age += dt;
       if (p.age >= p.maxAge) {
@@ -127,6 +132,7 @@ export class KartParticleSystem {
         continue;
       }
 
+      anyActive = true;
       const t = p.age / p.maxAge;
       p.pos.addScaledVector(p.vel, dt);
       p.vel.multiplyScalar(1 - 2.2 * dt);
@@ -136,11 +142,14 @@ export class KartParticleSystem {
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
-      this.mesh.setColorAt(i, p.color);
+      if (emitted) {
+        this.mesh.setColorAt(i, p.color);
+      }
     }
 
+    this.hadActiveLastFrame = anyActive || emitted;
     this.mesh.instanceMatrix.needsUpdate = true;
-    if (this.mesh.instanceColor) {
+    if (emitted && this.mesh.instanceColor) {
       this.mesh.instanceColor.needsUpdate = true;
     }
   }

@@ -108,10 +108,13 @@ function buildWorldForSettings(settings: RoomSettings): KartWorld {
   }
 
   const compiled = getTrackById(trackId);
-  const w = new KartWorld((x, y, z) => compiled.projectPoint(x, z, y).surface);
+  const w = new KartWorld(
+    (x, y, z) => compiled.projectPoint(x, z, y).surface,
+    (x, y, z) => compiled.sampleGround(x, y, z)
+  );
   w.setWeather(settings.weather);
-  const tm = trackTrimeshes.get(compiled.def.id as TrackId) ?? compiled.buildCollisionTrimesh();
-  w.addStaticTrimesh(tm.vertices, tm.indices, 'asphalt', 0.25, 0.35);
+  const tm = trackTrimeshes.get(compiled.def.id as TrackId) ?? compiled.buildBarrierTrimesh();
+  w.addStaticTrimesh(tm.vertices, tm.indices, 'asphalt', 0.22, 0.08);
   return w;
 }
 
@@ -300,7 +303,7 @@ async function main(): Promise<void> {
   await initPhysics();
 
   for (const track of Object.values(TRACKS_BY_ID)) {
-    trackTrimeshes.set(track.def.id as TrackId, track.buildCollisionTrimesh());
+    trackTrimeshes.set(track.def.id as TrackId, track.buildBarrierTrimesh());
   }
 
   const server = http.createServer((req, res) => {

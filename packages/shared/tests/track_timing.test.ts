@@ -119,8 +119,11 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
   });
 
   it('4. 3 AI karts race cleanly through Turn 1 & switchbacks on Sunrise Circuit', () => {
-    const kw = new KartWorld((x, _y, z) => SUNRISE_CIRCUIT.projectPoint(x, z).surface);
-    const mesh = SUNRISE_CIRCUIT.buildCollisionTrimesh();
+    const kw = new KartWorld(
+      (x, y, z) => SUNRISE_CIRCUIT.projectPoint(x, z, y).surface,
+      (x, y, z) => SUNRISE_CIRCUIT.sampleGround(x, y, z)
+    );
+    const mesh = SUNRISE_CIRCUIT.buildBarrierTrimesh();
     kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.25, 0.35);
 
     const cfg = KART_CONFIGS['pro-shifter-kz'];
@@ -181,8 +184,11 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
 
     // Every track settles a kart cleanly on grid slot 0
     for (const track of TRACK_LIST) {
-      const mesh = track.buildCollisionTrimesh();
-      const kw = new KartWorld((x, y, z) => track.projectPoint(x, z, y).surface);
+      const mesh = track.buildBarrierTrimesh();
+      const kw = new KartWorld(
+        (x, y, z) => track.projectPoint(x, z, y).surface,
+        (x, y, z) => track.sampleGround(x, y, z)
+      );
       kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.2, 0.35);
       const grid0 = track.getGridPose(0);
       const cfg = KART_CONFIGS['rookie-rental'];

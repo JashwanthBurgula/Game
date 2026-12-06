@@ -74,6 +74,8 @@ interface CockpitHudProps {
   onCycleCamera: () => void;
   onReset: () => void;
   onOpenHub: () => void;
+  autoShift: boolean;
+  onToggleAutoShift: () => void;
 }
 
 function sectorColorHex(s: SectorStatus): string {
@@ -126,6 +128,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onCycleCamera,
   onReset,
   onOpenHub,
+  autoShift,
+  onToggleAutoShift,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const cfg = KART_CONFIGS[kartId];
@@ -297,10 +301,13 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               ))}
             </div>
 
-            {/* Graphics Quality & Comfort Mode */}
+            {/* Graphics Quality, Shifting & Comfort Mode */}
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', fontSize: 11 }}>
               <button onClick={onToggleQuality} style={iconBtnStyle(quality === 'high')}>
                 GFX: {quality.toUpperCase()}
+              </button>
+              <button onClick={onToggleAutoShift} style={iconBtnStyle(autoShift)}>
+                SHIFT: {autoShift ? 'AUTO' : 'MANUAL'}
               </button>
               <button onClick={onToggleComfort} style={iconBtnStyle(comfortMode)}>
                 Comfort: {comfortMode ? 'ON' : 'OFF'}
@@ -434,7 +441,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 boxShadow: '0 8px 24px rgba(0,0,0,0.4)',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 4 }}>
                 <span style={{ color: '#38bdf8', fontWeight: 800 }}>
                   {totalRacers > 1 ? `POS ${racePos}/${totalRacers} · ` : ''}LAP {Math.min(lapTiming.lapNumber, targetLaps)}
                   {venue === 'quick-race' || netStats.connected ? `/${targetLaps}` : ''}

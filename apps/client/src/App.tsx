@@ -149,6 +149,7 @@ export const App: React.FC = () => {
   const [gamepadName, setGamepadName] = useState<string | null>(null);
   const [steerSensitivity, setSteerSensitivity] = useState<number>(1.0);
   const [steerDeadzone, setSteerDeadzone] = useState<number>(0.04);
+  const [autoShift, setAutoShift] = useState<boolean>(true);
 
   const [playerPosState, setPlayerPosState] = useState<Vec3>({ x: 0, y: 0, z: 0 });
   const [ghostPosState, setGhostPosState] = useState<Vec3 | null>(null);
@@ -192,6 +193,7 @@ export const App: React.FC = () => {
   const playerNameRef = useRef<string>(playerName);
   const steerSensRef = useRef<number>(steerSensitivity);
   const steerDeadRef = useRef<number>(steerDeadzone);
+  const autoShiftRef = useRef<boolean>(autoShift);
   const hubTabRef = useRef<HubTab | null>(hubTab);
 
   useEffect(() => {
@@ -257,14 +259,17 @@ export const App: React.FC = () => {
 
       let kw: KartWorld;
       if (targetVenue !== 'proving-ground') {
-        kw = new KartWorld((x, y, z) => track.projectPoint(x, z, y).surface);
+        kw = new KartWorld(
+          (x, y, z) => track.projectPoint(x, z, y).surface,
+          (x, y, z) => track.sampleGround(x, y, z)
+        );
         kw.setWeather(nextWeather);
         let mesh = trimeshCacheRef.current.get(nextTrackId);
         if (!mesh) {
-          mesh = track.buildCollisionTrimesh();
+          mesh = track.buildBarrierTrimesh();
           trimeshCacheRef.current.set(nextTrackId, mesh);
         }
-        kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.25, 0.35);
+        kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.22, 0.08);
         const th = buildTrackScene(scene, track, { weather: nextWeather });
         th.setRacingLineVisible(racingLineRef.current);
         trackHandleRef.current = th;
@@ -663,12 +668,17 @@ export const App: React.FC = () => {
 
     const host = canvasHostRef.current!;
     const renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: (window.devicePixelRatio || 1) <= 1.25,
       powerPreference: 'high-performance',
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+    const gl = renderer.getContext();
+    const dbgExt = gl.getExtension('WEBGL_debug_renderer_info');
+    const glName = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL) ?? '') : '';
+    const isSoftwareWebGL = /swiftshader|llvmpipe|software/i.test(glName);
+
+    renderer.setPixelRatio(isSoftwareWebGL ? 1 : Math.min(window.devicePixelRatio || 1, 1.25));
     renderer.setSize(host.clientWidth, host.clientHeight);
-    renderer.shadowMap.enabled = qualityRef.current === 'high';
+    renderer.shadowMap.enabled = qualityRef.current === 'high' && !isSoftwareWebGL;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.06;
@@ -718,9 +728,50 @@ export const App: React.FC = () => {
       let accumulator = 0;
       let netAccumulator = 0;
       let frameCount = 0;
-      let fpsAccum = 0;
+      let wallFpsAccum = 0;
       let hudAccum = 0;
       let prevLapNumber = 1;
+      let autoShiftCooldownS = 0;
+      let lowFpsStrikes = 0;
+      let shadowsForcedOff = isSoftwareWebGL;
+
+      const applySmartAutoShift = (
+        sampled: KartInput,
+        telBefore: KartTelemetry | null | undefined,
+        dtStep: number
+      ): KartInput => {
+        if (!autoShiftRef.current || !telBefore) return sampled;
+        const activeCfg = KART_CONFIGS[kartIdRef.current];
+        if (activeCfg.drivetrainType !== 'sequential') return sampled;
+        if (autoShiftCooldownS > 0) {
+          autoShiftCooldownS = Math.max(0, autoShiftCooldownS - dtStep);
+        }
+        if (sampled.shiftUp || sampled.shiftDown || autoShiftCooldownS > 0) return sampled;
+
+        const rearSlip = Math.max(
+          Math.abs(telBefore.wheels[2].slipRatio),
+          Math.abs(telBefore.wheels[3].slipRatio)
+        );
+        if (
+          sampled.throttle > 0.5 &&
+          rearSlip < 0.28 &&
+          telBefore.speedKmh >= telBefore.gear * 20 &&
+          telBefore.rpm >= activeCfg.redlineRpm * 0.90 &&
+          telBefore.gear < activeCfg.gearRatios.length
+        ) {
+          autoShiftCooldownS = 0.25;
+          return { ...sampled, shiftUp: true };
+        }
+        if (
+          telBefore.gear > 1 &&
+          telBefore.rpm < activeCfg.redlineRpm * 0.50 &&
+          (sampled.brake > 0.25 || telBefore.speedKmh < telBefore.gear * 13)
+        ) {
+          autoShiftCooldownS = 0.25;
+          return { ...sampled, shiftDown: true };
+        }
+        return sampled;
+      };
 
       let prevPose: { pos: Vec3; rot: Quat } = worldRef.current!.getKartPose(LOCAL_KART_ID)!;
       let currPose: { pos: Vec3; rot: Quat } = prevPose;
@@ -740,7 +791,7 @@ export const App: React.FC = () => {
 
         const rawDt = (now - prevTime) * 0.001;
         prevTime = now;
-        const frameDt = Math.min(rawDt, 0.033);
+        const frameDt = Math.min(rawDt, 0.05);
 
         const actions = inputCtrl.consumeActions();
         if (actions.toggleTelemetry) setF3Visible((v) => !v);
@@ -772,10 +823,14 @@ export const App: React.FC = () => {
         const activeTrack = getCompiledTrack();
 
         if (isOnline) {
-          netAccumulator += frameDt;
+          netAccumulator = Math.min(netAccumulator + frameDt, netStepDt * 3);
           while (netAccumulator >= netStepDt) {
             const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
-            const sampled = inputCtrl.sample(netStepDt, telBefore?.speedMps ?? 0, touchStateRef.current);
+            const sampled = applySmartAutoShift(
+              inputCtrl.sample(netStepDt, telBefore?.speedMps ?? 0, touchStateRef.current),
+              telBefore,
+              netStepDt
+            );
             latestInput = raceStartedRef.current
               ? sampled
               : { throttle: 0, brake: 0.4, steer: 0, shiftUp: false, shiftDown: false };
@@ -791,10 +846,14 @@ export const App: React.FC = () => {
           if (raceStartedRef.current && !offlineFinishedRef.current) {
             offlineRaceElapsedMsRef.current += frameDt * 1000;
           }
-          accumulator = Math.min(accumulator + frameDt, FIXED_DT * 4);
+          accumulator = Math.min(accumulator + frameDt, FIXED_DT * 6);
           while (accumulator >= FIXED_DT) {
             const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
-            const sampled = inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current);
+            const sampled = applySmartAutoShift(
+              inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current),
+              telBefore,
+              FIXED_DT
+            );
             latestInput = raceStartedRef.current
               ? sampled
               : { throttle: 0, brake: 0.4, steer: 0, shiftUp: false, shiftDown: false };
@@ -1153,7 +1212,7 @@ export const App: React.FC = () => {
           }
         }
 
-        const wantsShadows = qualityRef.current === 'high';
+        const wantsShadows = qualityRef.current === 'high' && !shadowsForcedOff;
         if (renderer.shadowMap.enabled !== wantsShadows) {
           renderer.shadowMap.enabled = wantsShadows;
           renderer.shadowMap.needsUpdate = true;
@@ -1161,13 +1220,23 @@ export const App: React.FC = () => {
         renderer.render(scene, camera);
 
         frameCount += 1;
-        fpsAccum += frameDt;
+        wallFpsAccum += Math.max(0.001, rawDt);
         hudAccum += frameDt;
-        if (fpsAccum >= 0.5) {
-          setFps(Math.round(frameCount / fpsAccum));
+        if (wallFpsAccum >= 0.5) {
+          const trueFps = Math.round(frameCount / wallFpsAccum);
+          setFps(trueFps);
+          if (trueFps < 34 && !shadowsForcedOff) {
+            lowFpsStrikes += 1;
+            if (lowFpsStrikes >= 3) {
+              shadowsForcedOff = true;
+              renderer.setPixelRatio(1);
+            }
+          } else {
+            lowFpsStrikes = 0;
+          }
           setGamepadName(inputCtrl.getConnectedGamepadName());
           frameCount = 0;
-          fpsAccum = 0;
+          wallFpsAccum = 0;
         }
         if (hudAccum >= 0.10 && tel) {
           setTelemetry(tel);
@@ -1278,6 +1347,14 @@ export const App: React.FC = () => {
         onCycleCamera={handleCycleCamera}
         onReset={handleReset}
         onOpenHub={() => setHubTab('race')}
+        autoShift={autoShift}
+        onToggleAutoShift={() => {
+          setAutoShift((v) => {
+            const next = !v;
+            autoShiftRef.current = next;
+            return next;
+          });
+        }}
       />
       <HubOverlay
         openTab={hubTab}

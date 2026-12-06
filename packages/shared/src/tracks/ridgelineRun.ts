@@ -36,4 +36,4 @@ export const RIDGELINE_RUN_DEF: TrackDefinition = {
   surfaceZones: [],
 };
 
-export const RIDGELINE_RUN = new CompiledTrack(RIDGELINE_RUN_DEF, 640);
+export const RIDGELINE_RUN = new CompiledTrack(RIDGELINE_RUN_DEF, 360);

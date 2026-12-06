@@ -39,4 +39,4 @@ export const NEON_WAREHOUSE_DEF: TrackDefinition = {
   ],
 };
 
-export const NEON_WAREHOUSE = new CompiledTrack(NEON_WAREHOUSE_DEF, 640);
+export const NEON_WAREHOUSE = new CompiledTrack(NEON_WAREHOUSE_DEF, 360);

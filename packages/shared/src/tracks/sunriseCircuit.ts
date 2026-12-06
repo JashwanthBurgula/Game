@@ -50,4 +50,4 @@ export const SUNRISE_CIRCUIT_DEF: TrackDefinition = {
   surfaceZones: [],
 };
 
-export const SUNRISE_CIRCUIT = new CompiledTrack(SUNRISE_CIRCUIT_DEF, 640);
+export const SUNRISE_CIRCUIT = new CompiledTrack(SUNRISE_CIRCUIT_DEF, 360);

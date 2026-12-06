@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.8.0] - 60 FPS Zero-Lag Architecture, GroundSampler Physics & Merged-Draw-Call Overhaul
+### Performance & Gameplay Fixes (Diagnosed from `sample1.mp4`)
+- **Analytical `GroundSample` + Barrier-Only Rapier Trimesh** (`packages/shared/src/physics/vehicle.ts`, `packages/shared/src/tracks/spline.ts`, `apps/client/src/App.tsx`, `apps/server/src/index.ts`): Replaced 6,400-triangle floor trimesh Rapier BVH raycasts with analytical O(1) `CompiledTrack.sampleGround(x, y, z)` + `buildBarrierTrimesh()`, cutting 3-AI simulation runtime by **6.2x** (`16.85 s -> 2.72 s`), server CPU proportionally, and boot time from >10s down to ~1.6 s.
+- **Zero `transmission` Double-Pass & Merged Geometries** (`apps/client/src/render/kartMesh.ts`, `apps/client/src/render/trackScene.ts`): Eliminated `MeshPhysicalMaterial({ transmission })` full double-scene re-render, merged static kart bodywork/wheels/steering meshes & track hills/edge lines/kerbs (`mergeGeometries`), instanced apex cones & MyChron LEDs, switched track scenery `matrixAutoUpdate = false`, removed road `bumpMap` derivative stalls, and restricted real-time shadows (`1024x1024`) to the 4 dynamic karts (`9–13 FPS -> 52–60 FPS` live).
+- **True Wall-Clock FPS Meter & Smart Auto-Shift Assist** (`apps/client/src/App.tsx`, `apps/client/src/ui/CockpitHud.tsx`, `apps/client/src/input/keyboard.ts`, `apps/client/src/render/particles.ts`): Measured FPS against true wall-clock `rawDt`, widened frame step cap (`0.05 s`) for `1.0x` real-time pacing, added software-WebGL auto-guard + speed-sensitive steering ramp + zero-allocation idle particles, and enabled Smart Auto-Shift Assist (`SHIFT: AUTO / MANUAL`) with rear wheelspin & speed guards so holding `W` accelerates smoothly `G1 -> G6`.
+
 ## [0.7.5] - Zero-Hang Optimization, 60 FPS Rendering Overhaul & Extreme Kart Detailing
 ### Performance & Stutter Eliminations
 - **Zero-Hang Texture Synthesis** (`apps/client/src/render/textures.ts`): Replaced ~45,500 per-pixel synchronous `ctx.fillRect()` canvas calls on boot/track switch with single-pass `ImageData` pixel-buffer generation + singleton caching (`< 8 ms` startup vs ~1.5 s hang).

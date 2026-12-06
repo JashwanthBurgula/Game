@@ -39,4 +39,4 @@ export const HARBOR_NIGHT_DEF: TrackDefinition = {
   ],
 };
 
-export const HARBOR_NIGHT = new CompiledTrack(HARBOR_NIGHT_DEF, 640);
+export const HARBOR_NIGHT = new CompiledTrack(HARBOR_NIGHT_DEF, 360);
