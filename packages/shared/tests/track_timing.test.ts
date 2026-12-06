@@ -263,8 +263,8 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
       maxRearSlipDeg = Math.max(maxRearSlipDeg, Math.abs(t.wheels[2].slipAngleDeg), Math.abs(t.wheels[3].slipAngleDeg));
     }
     const finalTel = flatKw.getKartTelemetry('s1')!;
-    expect(maxRearSlipDeg).toBeLessThan(18);
-    expect(finalTel.speedKmh).toBeGreaterThan(72);
+    expect(maxRearSlipDeg).toBeLessThan(14);
+    expect(finalTel.speedKmh).toBeGreaterThan(78);
   });
 
   it('8. Glancing barrier impact smoothly deflects kart back inward without wall-pinning', () => {
@@ -277,7 +277,7 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
     const cfg = KART_CONFIGS['pro-shifter-kz'];
 
     const t1 = SUNRISE_CIRCUIT.sampleAtS(SUNRISE_CIRCUIT.totalLengthM * 0.16);
-    const edgeLat = -(t1.widthM * 0.5 + 5.85); // against outer left barrier in T1
+    const edgeLat = -(t1.widthM * 0.5 + 3.55); // against tighter outer left barrier in T1
     const wallYaw = Math.atan2(-t1.tangent.x, -t1.tangent.z) + 0.22; // angled toward left wall
     kw.addKart({
       id: 'w1',
@@ -303,7 +303,7 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
     const endPose = kw.getKartPose('w1')!;
     const endProj = SUNRISE_CIRCUIT.projectPoint(endPose.pos.x, endPose.pos.z, endPose.pos.y);
     const endTel = kw.getKartTelemetry('w1')!;
-    expect(Math.abs(endProj.lateralOffsetM)).toBeLessThan(t1.widthM * 0.5 + 4.8);
+    expect(Math.abs(endProj.lateralOffsetM)).toBeLessThan(t1.widthM * 0.5 + 2.4);
     expect(endTel.speedKmh).toBeGreaterThan(55);
   });
 });

@@ -292,12 +292,12 @@ export class CompiledTrack {
       surface = 'kerb';
     } else if (Math.abs(Math.abs(latOffset) - halfW) <= 0.16) {
       surface = 'painted_line';
-    } else if (Math.abs(latOffset) > halfW + 5.2) {
+    } else if (Math.abs(latOffset) > halfW + 3.55) {
       surface = isWarehouse ? 'cobblestone' : 'gravel';
-    } else if (Math.abs(latOffset) > halfW + 2.35) {
+    } else if (Math.abs(latOffset) > halfW + 1.95) {
       surface = isWarehouse ? 'painted_line' : 'grass';
     } else if (Math.abs(latOffset) > halfW + 0.16) {
-      // Matches painted FIA runoff apron rendered at [-halfW-2.3, halfW+2.3]
+      // Matches painted FIA runoff apron rendered at [-halfW-1.9, halfW+1.9]
       surface = 'painted_line';
     }
 
@@ -318,7 +318,7 @@ export class CompiledTrack {
     const col = slotIndex % 2;
     const sMeters = this.totalLengthM - 7.5 - row * 4.2;
     const sample = this.sampleAtS(sMeters);
-    const lateral = col === 0 ? -1.85 : 1.85;
+    const lateral = col === 0 ? -1.55 : 1.55;
     const pos: Vec3 = add3(sample.pos, scale3(sample.right, lateral));
     const yawRad = Math.atan2(-sample.tangent.x, -sample.tangent.z);
     return { pos, yawRad };
@@ -327,7 +327,7 @@ export class CompiledTrack {
   /**
    * Builds deterministic collision trimesh (road + runoff + outer barrier walls) shared by client & server.
    */
-  public buildCollisionTrimesh(runoffHalfExtraM = 7.0, barrierHeightM = 1.15): {
+  public buildCollisionTrimesh(runoffHalfExtraM = 4.4, barrierHeightM = 1.15): {
     vertices: Float32Array;
     indices: Uint32Array;
   } {
@@ -382,9 +382,9 @@ export class CompiledTrack {
   } {
     const proj = this.projectPoint(x, z, y);
     const halfW = proj.widthM * 0.5;
-    const clampedLat = clamp(proj.lateralOffsetM, -halfW - 7.0, halfW + 7.0);
-    // Barrier buffer starts just inside tire stacks / sponsor wall so karts glide cleanly off walls
-    const wallEnvelopeM = halfW + 5.7;
+    const clampedLat = clamp(proj.lateralOffsetM, -halfW - 4.4, halfW + 4.4);
+    // Tighter barrier buffer keeps karts close to the racing groove and away from deep off-track slides
+    const wallEnvelopeM = halfW + 3.45;
     const absLat = Math.abs(proj.lateralOffsetM);
     const barrierPenetrationM = Math.max(0, absLat - wallEnvelopeM);
     const inwardSign = proj.lateralOffsetM >= 0 ? -1 : 1;
@@ -408,7 +408,7 @@ export class CompiledTrack {
   /**
    * Builds lightweight barrier-wall-only trimesh (zero floor triangles in Rapier BVH -> 20x faster step).
    */
-  public buildBarrierTrimesh(runoffHalfExtraM = 7.0, barrierHeightM = 1.15): {
+  public buildBarrierTrimesh(runoffHalfExtraM = 4.4, barrierHeightM = 1.15): {
     vertices: Float32Array;
     indices: Uint32Array;
   } {

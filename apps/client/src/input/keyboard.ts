@@ -114,11 +114,11 @@ export class InputController {
     this.throttle = moveTowards(this.throttle, keyThrottle, (keyThrottle > this.throttle ? 6.5 : 10) * dt);
     this.brake = moveTowards(this.brake, keyBrake, (keyBrake > this.brake ? 7.5 : 12) * dt);
 
-    const speedTaper = clamp(1.0 - speedMps / 42, 0.44, 1.0);
-    const steerInRate = 5.8 * speedTaper;
-    const steerOutRate = 12.5;
+    const speedTaper = clamp(1.0 - speedMps / 38, 0.42, 1.0);
+    const steerInRate = 4.6 * speedTaper;
+    const steerOutRate = 14.0;
     const rate = Math.abs(rawSteer) > Math.abs(this.steer) ? steerInRate : steerOutRate;
-    const clampedTarget = rawSteer * clamp(1.0 - speedMps / 95, 0.76, 1.0);
+    const clampedTarget = rawSteer * clamp(1.0 - speedMps / 82, 0.70, 1.0);
     this.steer = moveTowards(this.steer, clampedTarget, rate * dt);
 
     let outThrottle = this.throttle;

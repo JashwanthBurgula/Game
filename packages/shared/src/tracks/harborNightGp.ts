@@ -10,21 +10,21 @@ export const HARBOR_NIGHT_DEF: TrackDefinition = {
   sectors: [0.34, 0.68],
   points: [
     // Bayfront straight (ocean seawall right along left barrier!)
-    { x: 0, y: 0.2, z: 86, widthM: 10.6, bankDeg: 0 },
-    { x: 0, y: 0.2, z: -28, widthM: 10.6, bankDeg: 0 },
+    { x: 0, y: 0.2, z: 86, widthM: 8.6, bankDeg: 0 },
+    { x: 0, y: 0.2, z: -28, widthM: 8.6, bankDeg: 0 },
     // Fast coastal headland right sweeper
-    { x: 36, y: 0.5, z: -108, widthM: 10.4, bankDeg: 3.0 },
-    { x: 112, y: 0.7, z: -112, widthM: 10.2, bankDeg: 3.5 },
+    { x: 36, y: 0.5, z: -108, widthM: 8.4, bankDeg: 3.0 },
+    { x: 112, y: 0.7, z: -112, widthM: 8.2, bankDeg: 3.5 },
     // Lighthouse hairpin
-    { x: 154, y: 0.8, z: -56, widthM: 9.8, bankDeg: 2.5 },
-    { x: 120, y: 0.5, z: -18, widthM: 9.8, bankDeg: 1.5 },
+    { x: 154, y: 0.8, z: -56, widthM: 7.8, bankDeg: 2.5 },
+    { x: 120, y: 0.5, z: -18, widthM: 7.8, bankDeg: 1.5 },
     // Cobblestone wharf chicane & marina return
-    { x: 60, y: 0.4, z: -20, widthM: 9.6, bankDeg: -1.5 },
-    { x: 48, y: 0.3, z: 30, widthM: 9.6, bankDeg: 2.0 },
-    { x: 114, y: 0.4, z: 50, widthM: 10.0, bankDeg: 2.5 },
-    { x: 126, y: 0.3, z: 112, widthM: 10.2, bankDeg: 3.0 },
-    { x: 46, y: 0.2, z: 138, widthM: 10.2, bankDeg: 2.0 },
-    { x: -8, y: 0.2, z: 120, widthM: 10.6, bankDeg: 1.0 },
+    { x: 60, y: 0.4, z: -20, widthM: 7.8, bankDeg: -1.5 },
+    { x: 48, y: 0.3, z: 30, widthM: 7.8, bankDeg: 2.0 },
+    { x: 114, y: 0.4, z: 50, widthM: 8.0, bankDeg: 2.5 },
+    { x: 126, y: 0.3, z: 112, widthM: 8.2, bankDeg: 3.0 },
+    { x: 46, y: 0.2, z: 138, widthM: 8.2, bankDeg: 2.0 },
+    { x: -8, y: 0.2, z: 120, widthM: 8.6, bankDeg: 1.0 },
   ],
   kerbs: [
     { startFrac: 0.14, endFrac: 0.24, side: 'right', widthM: 1.0 },

@@ -462,7 +462,7 @@ export function buildTrackScene(
     }
 
     // Bridge structural support columns beside the underpass road shoulders (cleared outside track)
-    for (const bx of [-7.8, 7.8]) {
+    for (const bx of [-8.6, 8.6]) {
       for (const bz of [-6.8, 6.8]) {
         const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.85, 0.9), trussMat);
         pillar.position.set(bx, 1.9, bz);
@@ -514,7 +514,7 @@ export function buildTrackScene(
       track,
       (i) => {
         const hw = track.samples[i]!.widthM * 0.5;
-        return side < 0 ? [-hw - 2.35, -hw + 0.05, -0.008] : [hw - 0.05, hw + 2.35, -0.008];
+        return side < 0 ? [-hw - 1.95, -hw + 0.05, -0.008] : [hw - 0.05, hw + 1.95, -0.008];
       },
       1,
       120
@@ -539,7 +539,7 @@ export function buildTrackScene(
       track,
       (i) => {
         const hw = track.samples[i]!.widthM * 0.5;
-        return side < 0 ? [-hw - 7.2, -hw - 2.28, -0.024] : [hw + 2.28, hw + 7.2, -0.024];
+        return side < 0 ? [-hw - 4.6, -hw - 1.90, -0.024] : [hw + 1.90, hw + 4.6, -0.024];
       },
       1.5,
       110
@@ -712,7 +712,7 @@ export function buildTrackScene(
   for (const side of [-1, 1] as const) {
     const wallGeo = buildVerticalWallGeometry(
       track,
-      (i) => side * (track.samples[i]!.widthM * 0.5 + 6.95),
+      (i) => side * (track.samples[i]!.widthM * 0.5 + 4.35),
       -0.05,
       0.92,
       side === 1 ? -1 : 1,
@@ -724,7 +724,7 @@ export function buildTrackScene(
 
     const fenceGeo = buildVerticalWallGeometry(
       track,
-      (i) => side * (track.samples[i]!.widthM * 0.5 + 7.05),
+      (i) => side * (track.samples[i]!.widthM * 0.5 + 4.45),
       0.92,
       2.35,
       side === 1 ? -1 : 1,
@@ -739,7 +739,7 @@ export function buildTrackScene(
   for (let i = 0; i < n; i += 3) {
     const s = track.samples[i]!;
     if (Math.abs(s.curvature) < 0.016) continue; // concentrate stacks around corners
-    const out = s.widthM * 0.5 + 6.1;
+    const out = s.widthM * 0.5 + 3.65;
     const side = s.curvature > 0 ? -1 : 1; // outside of the corner!
     const p = add3(s.pos, scale3(s.right, side * out));
     const idxBlock = Math.floor(i / 3) % 3;
@@ -1015,7 +1015,7 @@ export function buildTrackScene(
       [15, '25'],
     ] as const) {
       const s = track.sampleAtS(sCorner - distM);
-      const bp = add3(s.pos, scale3(s.right, -s.widthM * 0.5 - 3.0));
+      const bp = add3(s.pos, scale3(s.right, -s.widthM * 0.5 - 2.35));
       const board = new THREE.Mesh(
         new THREE.BoxGeometry(0.15, 0.85, 0.85),
         new THREE.MeshStandardMaterial({ map: makeBrakeBoardTexture(label), roughness: 0.4 })

@@ -482,13 +482,13 @@ export class KartWorld {
     // 1. Speed-sensitive steering limit & caster self-aligning countersteer
     const speedRatio = clamp(speedMps / 30, 0, 1);
     const steerRate = lerp(config.steerRateBaseRadS, config.steerRateHighSpeedRadS, speedRatio);
-    const steerLimitScale = clamp(lerp(1.0, 0.30, clamp((speedMps - 6) / 27, 0, 1)), 0.28, 1.0);
+    const steerLimitScale = clamp(lerp(1.0, 0.26, clamp((speedMps - 6) / 27, 0, 1)), 0.25, 1.0);
     const maxSteerAtSpeed = config.maxSteerRad * steerLimitScale;
     const latVel = dot3(linvel, localRight);
     const rawBeta = speedMps > 4.0 ? Math.atan2(latVel, Math.max(2.0, Math.abs(forwardSpeed))) : 0;
-    const excessBeta = Math.abs(rawBeta) > 0.11 ? Math.sign(rawBeta) * (Math.abs(rawBeta) - 0.11) : 0;
+    const excessBeta = Math.abs(rawBeta) > 0.09 ? Math.sign(rawBeta) * (Math.abs(rawBeta) - 0.09) : 0;
     const casterScale = clamp(tuning.casterDeg / 12, 0.6, 1.3);
-    const countersteerAssist = clamp(excessBeta * 0.42 * casterScale, -0.15, 0.15);
+    const countersteerAssist = clamp(excessBeta * 0.48 * casterScale, -0.16, 0.16);
     const targetSteer = clamp(
       input.steer * maxSteerAtSpeed + countersteerAssist,
       -maxSteerAtSpeed,
@@ -754,9 +754,10 @@ export class KartWorld {
       // Signed effective camber
       const camberSigned = m.isLeft ? tuning.camberFrontDeg : -tuning.camberFrontDeg;
 
-      // Staggered kart tires: wider rear slicks keep longitudinal traction intact while boosting rear lateral stiffness & balance
-      const nominalMu = config.tireNominalMu * (m.isFront ? 0.91 : 1.02);
-      const latStiffnessScale = m.isFront ? 0.94 : 1.18;
+      // Staggered kart tires: wider rear slicks boost lateral grip & cornering stiffness while keeping straight-line launch exact
+      const nominalMu = config.tireNominalMu * (m.isFront ? 0.98 : 1.02);
+      const latStiffnessScale = m.isFront ? 0.92 : 1.28;
+      const latGripScale = m.isFront ? 0.98 : 1.20;
 
       const tireOut = computeTireForces({
         normalLoadN: wc.normalLoadN,
@@ -774,6 +775,7 @@ export class KartWorld {
         pressurePsi: m.isFront ? tuning.tirePressureFrontPsi : tuning.tirePressureRearPsi,
         camberDeg: m.isFront ? camberSigned : 0,
         latStiffnessScale,
+        latGripScale,
       });
 
       // Rolling resistance + smooth low-speed stop friction
@@ -886,10 +888,10 @@ export class KartWorld {
       }
     }
 
-    // Progressive yaw-rate damping only beyond normal cornering slip (> 12.5 deg) to prevent snap 180 spins
-    if (speedMps > 6.0 && Math.abs(rawBeta) > 0.22) {
-      const spinStrength = clamp((Math.abs(rawBeta) - 0.22) * 3.5, 0, 1);
-      body.addTorque({ x: 0, y: -angvel.y * totalMass * 0.16 * spinStrength, z: 0 }, true);
+    // Progressive yaw-rate stabilization above ~6.3 deg sideslip keeps high-speed turns planted on rails
+    if (speedMps > 5.0 && Math.abs(rawBeta) > 0.11) {
+      const spinStrength = clamp((Math.abs(rawBeta) - 0.11) * 4.5, 0, 1);
+      body.addTorque({ x: 0, y: -angvel.y * totalMass * 0.24 * spinStrength, z: 0 }, true);
     }
 
     // Floor clamp + elastic low-friction barrier deflection (prevents wall-wedging & trapping)

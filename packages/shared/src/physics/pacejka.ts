@@ -17,6 +17,7 @@ export interface TireInput {
   camberDeg: number; // signed relative to outside lean
   nominalWheelLoadN?: number;
   latStiffnessScale?: number;
+  latGripScale?: number;
 }
 
 export interface TireForceOutput {
@@ -103,22 +104,24 @@ export function computeTireForces(input: TireInput): TireForceOutput {
   const sLat = Math.tan(alpha) / peakTanAlpha;
   const sTotal = Math.hypot(sLon, sLat);
 
+  const maxLatForce = maxForce * (input.latGripScale ?? 1.0);
   let lonForceN = pureLonNorm * maxForce;
-  let latForceN = pureLatNorm * maxForce;
+  let latForceN = pureLatNorm * maxLatForce;
 
   if (sTotal > 1e-4) {
     // Smoothly couple forces inside friction ellipse when both longitudinal & lateral slip exist
     const weightLon = Math.abs(sLon) / sTotal;
     const weightLat = Math.abs(sLat) / sTotal;
     const rawMag = Math.hypot(lonForceN, latForceN);
-    if (rawMag > maxForce) {
+    const ellipseMax = Math.max(maxForce, maxLatForce);
+    if (rawMag > ellipseMax) {
       // Scale into ellipse, preserving directional ratio while honoring slip magnitudes
-      const scale = maxForce / rawMag;
+      const scale = ellipseMax / rawMag;
       lonForceN *= scale * (0.92 + 0.08 * weightLon);
       latForceN *= scale * (0.92 + 0.08 * weightLat);
     } else if (sTotal > 1.0) {
       // Moderate combined-slip capacity reduction under heavy braking/wheelspin without abrupt tail-snap
-      const combinedCap = maxForce * clamp(1.0 - 0.18 * Math.min(1.0, Math.abs(sLon) * Math.abs(sLat)), 0.78, 1.0);
+      const combinedCap = ellipseMax * clamp(1.0 - 0.16 * Math.min(1.0, Math.abs(sLon) * Math.abs(sLat)), 0.80, 1.0);
       const curMag = Math.hypot(lonForceN, latForceN);
       if (curMag > combinedCap) {
         const s = combinedCap / curMag;

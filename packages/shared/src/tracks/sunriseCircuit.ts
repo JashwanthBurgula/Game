@@ -10,25 +10,25 @@ export const SUNRISE_CIRCUIT_DEF: TrackDefinition = {
   sectors: [0.33, 0.67],
   points: [
     // Start/Finish Main Straight (facing -Z toward Turn 1)
-    { x: 0, y: 0.0, z: 72, widthM: 11.0, bankDeg: 0 },
-    { x: 0, y: 0.1, z: -24, widthM: 11.0, bankDeg: 0 },
+    { x: 0, y: 0.0, z: 72, widthM: 8.6, bankDeg: 0 },
+    { x: 0, y: 0.1, z: -24, widthM: 8.6, bankDeg: 0 },
     // T1 Fast Right Sweeper (clearly visible from the start grid)
-    { x: 32, y: 0.6, z: -96, widthM: 10.8, bankDeg: 3.0 },
-    { x: 96, y: 0.9, z: -102, widthM: 10.4, bankDeg: 3.5 },
+    { x: 32, y: 0.6, z: -96, widthM: 8.4, bankDeg: 3.0 },
+    { x: 96, y: 0.9, z: -102, widthM: 8.2, bankDeg: 3.5 },
     // T2 Braking Hairpin Right -> Infield Switchbacks
-    { x: 132, y: 0.7, z: -54, widthM: 10.0, bankDeg: 2.0 },
-    { x: 92, y: 0.3, z: -30, widthM: 9.8, bankDeg: 1.5 },
+    { x: 132, y: 0.7, z: -54, widthM: 8.0, bankDeg: 2.0 },
+    { x: 92, y: 0.3, z: -30, widthM: 7.8, bankDeg: 1.5 },
     // T3-T4 Technical Infield S-Curves
-    { x: 52, y: 0.2, z: -40, widthM: 9.6, bankDeg: -2.0 },
-    { x: 44, y: 0.4, z: 4, widthM: 9.6, bankDeg: 2.0 },
-    { x: 90, y: 0.8, z: 22, widthM: 9.8, bankDeg: 2.5 },
-    { x: 126, y: 0.5, z: 60, widthM: 10.2, bankDeg: 2.5 },
+    { x: 52, y: 0.2, z: -40, widthM: 7.8, bankDeg: -2.0 },
+    { x: 44, y: 0.4, z: 4, widthM: 7.8, bankDeg: 2.0 },
+    { x: 90, y: 0.8, z: 22, widthM: 8.0, bankDeg: 2.5 },
+    { x: 126, y: 0.5, z: 60, widthM: 8.2, bankDeg: 2.5 },
     // T5 Double-Apex Sweeper Bowl
-    { x: 118, y: 0.3, z: 124, widthM: 10.6, bankDeg: 3.0 },
-    { x: 52, y: 0.1, z: 146, widthM: 10.4, bankDeg: 2.0 },
+    { x: 118, y: 0.3, z: 124, widthM: 8.4, bankDeg: 3.0 },
+    { x: 52, y: 0.1, z: 146, widthM: 8.4, bankDeg: 2.0 },
     // T6 Final Hairpin onto Main Straight
-    { x: -8, y: 0.0, z: 130, widthM: 10.4, bankDeg: 1.5 },
-    { x: -10, y: 0.0, z: 100, widthM: 10.8, bankDeg: 0.5 },
+    { x: -8, y: 0.0, z: 130, widthM: 8.4, bankDeg: 1.5 },
+    { x: -10, y: 0.0, z: 100, widthM: 8.6, bankDeg: 0.5 },
   ],
   kerbs: [
     // T1 apex & exit
