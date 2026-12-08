@@ -116,9 +116,9 @@ export const App: React.FC = () => {
   const [targetLaps, setTargetLaps] = useState<number>(3);
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>('hard');
 
-  const [kartId, setKartId] = useState<KartClassId>('pro-shifter-kz');
+  const [kartId, setKartId] = useState<KartClassId>('rookie-rental');
   const [liveryIdx, setLiveryIdx] = useState<number>(0);
-  const [tuning, setTuning] = useState<KartTuning>(() => loadSavedTuning('pro-shifter-kz'));
+  const [tuning, setTuning] = useState<KartTuning>(() => loadSavedTuning('rookie-rental'));
 
   const [quality, setQuality] = useState<QualityPreset>(() =>
     isCoarsePointer() ? 'medium' : 'high'

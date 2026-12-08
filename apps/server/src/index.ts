@@ -227,7 +227,7 @@ function startRoomRace(room: Room): void {
     while (slot < 4) {
       const botId = `bot_${slot + 1}`;
       const botKart: KartClassId =
-        room.players.values().next().value?.kartId ?? 'pro-shifter-kz';
+        room.players.values().next().value?.kartId ?? 'rookie-rental';
       const spawn = getSpawnPose(room.settings.trackId, botKart, slot);
       room.world.addKart({
         id: botId,
@@ -457,7 +457,7 @@ wss.on('connection', (ws) => {
           return;
         }
 
-        const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'pro-shifter-kz';
+        const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'rookie-rental';
         const playerId = `p${nextPlayerNum++}`;
         const sessionToken = crypto.randomUUID();
         const slot = room.slotCounter++;
