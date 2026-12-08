@@ -12,6 +12,7 @@
     "@apex/shared": "*",
     "@mediapipe/tasks-vision": "^1.3.0",
     "@tensorflow/tfjs": "^4.22.0",
+    "peerjs": "^1.5.5",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "three": "^0.174.0"

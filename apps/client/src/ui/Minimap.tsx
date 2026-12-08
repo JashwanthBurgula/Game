@@ -1,11 +1,18 @@
 import React, { useMemo } from 'react';
 import type { CompiledTrack, Vec3 } from '@apex/shared';
 
+export interface MinimapRacerMarker {
+  pos: Vec3;
+  name?: string;
+  color?: string;
+}
+
 interface MinimapProps {
   track: CompiledTrack;
   playerPos: Vec3;
   ghostPos?: Vec3 | null;
   remotePositions?: Vec3[];
+  remoteRacers?: MinimapRacerMarker[];
 }
 
 export const Minimap: React.FC<MinimapProps> = React.memo(({
@@ -13,6 +20,7 @@ export const Minimap: React.FC<MinimapProps> = React.memo(({
   playerPos,
   ghostPos,
   remotePositions = [],
+  remoteRacers,
 }) => {
   const { pathD, sfPt, project } = useMemo(() => {
     let minX = Infinity;
@@ -70,9 +78,31 @@ export const Minimap: React.FC<MinimapProps> = React.memo(({
         <path d={pathD} fill="none" stroke="#e2e8f0" strokeWidth="2.4" strokeLinejoin="round" />
         <circle cx={sfPt[0]} cy={sfPt[1]} r="3" fill="#f8fafc" />
         {gPt && <circle cx={gPt[0]} cy={gPt[1]} r="3.5" fill="#38bdf8" opacity="0.75" />}
-        {remotePositions.map((rp, idx) => {
-          const [rx, ry] = project(rp.x, rp.z);
-          return <circle key={idx} cx={rx} cy={ry} r="3.5" fill="#f97316" stroke="#fff" strokeWidth="1" />;
+        {(remoteRacers && remoteRacers.length > 0
+          ? remoteRacers
+          : remotePositions.map((pos) => ({ pos, name: '', color: '#f97316' }))
+        ).map((rm, idx) => {
+          const [rx, ry] = project(rm.pos.x, rm.pos.z);
+          const col = rm.color ?? '#f97316';
+          return (
+            <g key={idx}>
+              <circle cx={rx} cy={ry} r="3.8" fill={col} stroke="#fff" strokeWidth="1.1" />
+              {rm.name && (
+                <text
+                  x={rx + 5}
+                  y={ry + 3}
+                  fontSize="7"
+                  fontWeight="700"
+                  fill="#f8fafc"
+                  stroke="#020617"
+                  strokeWidth="2"
+                  paintOrder="stroke"
+                >
+                  {rm.name.slice(0, 6)}
+                </text>
+              )}
+            </g>
+          );
         })}
         <circle cx={px} cy={py} r="4.5" fill="#22c55e" stroke="#ffffff" strokeWidth="1.4" />
       </svg>

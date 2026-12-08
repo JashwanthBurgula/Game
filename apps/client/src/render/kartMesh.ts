@@ -21,6 +21,7 @@ export interface KartVisualRig {
   wheelLocalOffsets: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
   updateFromTelemetry(tel: KartTelemetry, config: KartConfig, dash?: DashDisplayData): void;
   setHeadVisible(visible: boolean): void;
+  setNameplate(name: string, accentHex?: string): void;
 }
 
 let cachedCarbonTex: THREE.CanvasTexture | null = null;
@@ -803,6 +804,9 @@ export function createKartVisualRig(
   const wristTmp = new THREE.Vector3();
   const dirTmp = new THREE.Vector3();
 
+  let nameplateSprite: THREE.Sprite | null = null;
+  let lastPlateKey = '';
+
   return {
     root,
     steeringWheelGroup,
@@ -816,6 +820,55 @@ export function createKartVisualRig(
     wheelLocalOffsets,
     setHeadVisible(visible: boolean) {
       driverHeadGroup.visible = visible;
+    },
+    setNameplate(name: string, accentHex = '#38bdf8') {
+      const clean = name.trim().slice(0, 18);
+      if (!clean) return;
+      const key = `${clean}|${accentHex}`;
+      if (key === lastPlateKey && nameplateSprite) return;
+      lastPlateKey = key;
+
+      const c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 64;
+      const ctx = c.getContext('2d')!;
+      ctx.clearRect(0, 0, 256, 64);
+
+      ctx.fillStyle = 'rgba(8, 13, 24, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(12, 10, 232, 44, 22);
+      ctx.fill();
+
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 3.5;
+      ctx.stroke();
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 26px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(clean, 128, 33, 210);
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      if (!nameplateSprite) {
+        const mat = new THREE.SpriteMaterial({
+          map: tex,
+          transparent: true,
+          depthWrite: false,
+          depthTest: true,
+        });
+        nameplateSprite = new THREE.Sprite(mat);
+        nameplateSprite.position.set(0, 0.92, -0.05);
+        nameplateSprite.scale.set(1.45, 0.36, 1);
+        nameplateSprite.renderOrder = 6;
+        root.add(nameplateSprite);
+      } else {
+        const old = nameplateSprite.material.map;
+        nameplateSprite.material.map = tex;
+        nameplateSprite.material.needsUpdate = true;
+        old?.dispose();
+      }
     },
     updateFromTelemetry(tel: KartTelemetry, cfg: KartConfig, dash?: DashDisplayData) {
       steeringWheelGroup.rotation.z = -((tel.steerAngleDeg * Math.PI) / 180) * 1.35;

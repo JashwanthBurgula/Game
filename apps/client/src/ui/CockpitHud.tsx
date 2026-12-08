@@ -26,7 +26,7 @@ import {
   IconTrack,
   IconWebcam,
 } from './Icons.js';
-import { Minimap } from './Minimap.js';
+import { Minimap, type MinimapRacerMarker } from './Minimap.js';
 import type { InputSource } from '../input/controls.js';
 
 export type CameraMode = 'driver' | 'chase' | 'orbit';
@@ -40,6 +40,7 @@ interface CockpitHudProps {
   playerPos: Vec3;
   ghostPos: Vec3 | null;
   remotePositions: Vec3[];
+  remoteRacers?: MinimapRacerMarker[];
   lapTiming: LapTimingState;
   racePos: number;
   totalRacers: number;
@@ -100,6 +101,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   playerPos,
   ghostPos,
   remotePositions,
+  remoteRacers,
   lapTiming,
   racePos,
   totalRacers,
@@ -536,6 +538,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               playerPos={playerPos}
               ghostPos={ghostPos}
               remotePositions={remotePositions}
+              remoteRacers={remoteRacers}
             />
           </div>
         )}

@@ -7,6 +7,7 @@ export const PROTOCOL_VERSION = 1;
 export const SERVER_TICK_HZ = 60;
 export const SERVER_SUBSTEPS_PER_TICK = 2; // 2 * 120 Hz = 60 Hz
 export const SNAPSHOT_RATE_HZ = 25;
+export const MAX_ROOM_PLAYERS = 5;
 
 export type RoomTrackId = TrackId | 'proving-ground';
 export type TimeOfDay = 'sunrise' | 'noon' | 'sunset' | 'night';
@@ -83,8 +84,10 @@ export interface ClientJoinMsg {
   type: 'join';
   protocolVersion: number;
   physicsVersion: string;
+  intent?: 'create' | 'join';
   roomId?: string;
   trackId?: RoomTrackId;
+  initialSettings?: Partial<RoomSettings>;
   name: string;
   kartId: KartClassId;
   sessionToken?: string;

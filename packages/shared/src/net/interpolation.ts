@@ -58,6 +58,11 @@ export class RemoteKartInterpolator {
   private readonly buffers = new Map<string, RemoteSnapshotEntry[]>();
   private clockOffsetMs: number | null = null;
 
+  public clear(): void {
+    this.buffers.clear();
+    this.clockOffsetMs = null;
+  }
+
   public pushSnapshot(
     localNowMs: number,
     serverTimeMs: number,

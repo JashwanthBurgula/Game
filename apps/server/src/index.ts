@@ -5,6 +5,7 @@ import {
   FIXED_DT,
   KART_CONFIGS,
   KartWorld,
+  MAX_ROOM_PLAYERS,
   PHYSICS_VERSION,
   PROTOCOL_VERSION,
   RaceLapTimer,
@@ -378,7 +379,23 @@ wss.on('connection', (ws) => {
         const requestedCode = msg.roomId?.trim().toUpperCase();
         let room = requestedCode ? rooms.get(requestedCode) : undefined;
         if (!room) {
+          if (msg.intent === 'join') {
+            sendImmediate(ws, {
+              type: 'error',
+              code: 'ROOM_NOT_FOUND',
+              message: `Room "${requestedCode || ''}" not found. Check the code or ask the host to create it.`,
+            });
+            ws.close();
+            return;
+          }
           room = createRoom(requestedCode, msg.trackId, Boolean(msg.lobbyMode));
+          if (msg.initialSettings) {
+            if (msg.initialSettings.trackId) room.settings.trackId = msg.initialSettings.trackId;
+            if (typeof msg.initialSettings.laps === 'number') {
+              room.settings.laps = Math.max(1, Math.min(12, Math.round(msg.initialSettings.laps)));
+            }
+            if (msg.initialSettings.weather) room.settings.weather = msg.initialSettings.weather;
+          }
         }
 
         // Check 30 s sessionToken reconnect first
@@ -425,11 +442,11 @@ wss.on('connection', (ws) => {
           return;
         }
 
-        if (room.players.size >= 4) {
+        if (room.players.size >= MAX_ROOM_PLAYERS) {
           sendImmediate(ws, {
             type: 'error',
             code: 'ROOM_FULL',
-            message: 'Room is full (max 4 players)',
+            message: `Room is full (max ${MAX_ROOM_PLAYERS} players)`,
           });
           ws.close();
           return;
@@ -453,12 +470,13 @@ wss.on('connection', (ws) => {
             ? null
             : getTrackById(room.settings.trackId);
 
+        const isJoiningHost = !room.hostId || !room.players.has(room.hostId);
         const player: PlayerConn = {
           id: playerId,
           sessionToken,
-          name: (msg.name || playerId).slice(0, 20),
+          name: (msg.name || playerId).trim().slice(0, 20),
           kartId,
-          ready: !msg.lobbyMode,
+          ready: !msg.lobbyMode || isJoiningHost,
           connected: true,
           disconnectedAtMs: null,
           slotIndex: slot,
@@ -526,6 +544,15 @@ wss.on('connection', (ws) => {
       }
 
       if (msg.type === 'start_race' && boundRoom.hostId === boundPlayer.id) {
+        const players = Array.from(boundRoom.players.values());
+        if (players.length >= 2 && !players.every((p) => p.ready)) {
+          sendImmediate(ws, {
+            type: 'error',
+            code: 'PLAYERS_NOT_READY',
+            message: 'Wait until all joined players click Ready.',
+          });
+          return;
+        }
         startRoomRace(boundRoom);
         return;
       }

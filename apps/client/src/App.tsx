@@ -27,6 +27,7 @@ import {
   type RaceResultRow,
   type ReconciliationMetrics,
   type RoomSettings,
+  type RoomTrackId,
   type ServerRoomStateMsg,
   type TrackId,
   type Vec3,
@@ -38,6 +39,7 @@ import { GestureVisionBridge } from './input/gesture.js';
 import { InputController } from './input/keyboard.js';
 import { CvCalibrationModal } from './ui/CvCalibrationModal.js';
 import { CvOverlay } from './ui/CvOverlay.js';
+import type { MinimapRacerMarker } from './ui/Minimap.js';
 import { GameNetClient, type NetStats } from './net/clientNet.js';
 import { buildProceduralEnvMap } from './render/envMap.js';
 import { createKartVisualRig, type KartVisualRig } from './render/kartMesh.js';
@@ -139,14 +141,15 @@ export const App: React.FC = () => {
   const [autoAccel, setAutoAccel] = useState(false);
   const [playerName, setPlayerName] = useState<string>(() => {
     try {
-      return localStorage.getItem('apex_driver_name') || `Driver_${Math.floor(Math.random() * 900 + 100)}`;
+      return localStorage.getItem('apex_driver_name') ?? '';
     } catch {
-      return 'Driver_07';
+      return '';
     }
   });
   const [roomInput, setRoomInput] = useState(() =>
-    (urlRoomParam || 'GP0001').toUpperCase().slice(0, 6)
+    (urlRoomParam || '').toUpperCase().slice(0, 6)
   );
+  const [mpBusy, setMpBusy] = useState(false);
   const [roomState, setRoomState] = useState<ServerRoomStateMsg | null>(null);
   const [raceResults, setRaceResults] = useState<RaceResultRow[] | null>(null);
   const [championship, setChampionship] = useState<ChampionshipState>({
@@ -163,6 +166,7 @@ export const App: React.FC = () => {
   const [playerPosState, setPlayerPosState] = useState<Vec3>({ x: 0, y: 0, z: 0 });
   const [ghostPosState, setGhostPosState] = useState<Vec3 | null>(null);
   const [remotePosList, setRemotePosList] = useState<Vec3[]>([]);
+  const [remoteMarkerList, setRemoteMarkerList] = useState<MinimapRacerMarker[]>([]);
   const [racePos, setRacePos] = useState(4);
   const [totalRacers, setTotalRacers] = useState(4);
   const [countdownText, setCountdownText] = useState<string | null>(null);
@@ -204,6 +208,7 @@ export const App: React.FC = () => {
   const steerDeadRef = useRef<number>(steerDeadzone);
   const autoShiftRef = useRef<boolean>(autoShift);
   const hubTabRef = useRef<HubTab | null>(hubTab);
+  const roomStateRef = useRef<ServerRoomStateMsg | null>(null);
 
   useEffect(() => {
     hubTabRef.current = hubTab;
@@ -394,6 +399,7 @@ export const App: React.FC = () => {
           });
           const aiRig = createKartVisualRig(rCfg, rv.livery, { raceNumber: rv.num });
           aiRig.setHeadVisible(true);
+          aiRig.setNameplate(rv.name, '#f97316');
           scene.add(aiRig.root);
           const aiTimer = new RaceLapTimer(track);
           aiTimer.update(gp.pos.x, gp.pos.z, 0, undefined, gp.pos.y);
@@ -583,35 +589,32 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const connectWsRoom = useCallback(
-    (targetCode: string, lobbyMode: boolean) => {
+  const connectOnlineRoom = useCallback(
+    (opts: {
+      intent: 'create' | 'join';
+      roomId: string;
+      trackId: RoomTrackId;
+      initialSettings?: Partial<RoomSettings>;
+      kartId: KartClassId;
+      lobbyMode: boolean;
+    }) => {
       audioRef.current.unlock();
-      const isLocalViteDev =
-        window.location.port === '5173' &&
-        (window.location.hostname === 'localhost' ||
-          window.location.hostname === '127.0.0.1' ||
-          /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(window.location.hostname));
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-      const wsUrl =
-        import.meta.env.VITE_WS_URL ||
-        (isLocalViteDev
-          ? `${wsProtocol}://${window.location.hostname}:3001`
-          : `${wsProtocol}://${window.location.host}/ws`);
-      const chosenKart = kartIdRef.current;
+      setMpBusy(true);
+      const wsOverride = (import.meta.env.VITE_WS_URL as string | undefined) || undefined;
 
       netRef.current.connect({
-        url: wsUrl,
-        roomId: targetCode,
-        trackId:
-          venueRef.current === 'proving-ground' && !lobbyMode
-            ? 'proving-ground'
-            : trackIdRef.current,
-        name: playerNameRef.current || 'Driver',
-        kartId: chosenKart,
-        lobbyMode,
+        url: wsOverride,
+        intent: opts.intent,
+        roomId: opts.roomId,
+        trackId: opts.trackId,
+        initialSettings: opts.initialSettings,
+        name: playerNameRef.current.trim() || 'Driver',
+        kartId: opts.kartId,
+        lobbyMode: opts.lobbyMode,
         netemRttMs: netemEnabled ? 150 : 0,
         netemLossPct: netemEnabled ? 2 : 0,
         onWelcome: (w) => {
+          setMpBusy(false);
           const targetVenue: VenueMode =
             w.trackId === 'proving-ground' ? 'proving-ground' : 'quick-race';
           const nextTrack: TrackId =
@@ -621,14 +624,28 @@ export const App: React.FC = () => {
           setWeather(w.settings.weather);
           setTargetLaps(w.settings.laps);
           targetLapsRef.current = w.settings.laps;
+          setKartId(w.kartId);
+          kartIdRef.current = w.kartId;
           rebuildVenueWorld(targetVenue, nextTrack, w.settings.weather);
           spawnLocalKart(w.kartId, w.spawnPos, w.spawnYawRad);
           if (w.phase === 'countdown') {
             raceStartedRef.current = false;
+            setHubTab(null);
+            setCountdownText('3');
+            trackHandleRef.current?.setStartLights(5, false);
+          } else if (w.phase === 'racing') {
+            raceStartedRef.current = true;
+            setHubTab(null);
           }
+          setNetStats({ ...netRef.current.stats });
         },
         onRoomState: (rs) => {
+          roomStateRef.current = rs;
           setRoomState(rs);
+          setNetStats({ ...netRef.current.stats });
+          if (rs.phase === 'countdown' || rs.phase === 'racing') {
+            setHubTab(null);
+          }
           if (rs.phase === 'results' && rs.results.length > 0) {
             setRaceResults(rs.results);
           } else if (rs.phase === 'lobby' || rs.phase === 'countdown') {
@@ -637,11 +654,13 @@ export const App: React.FC = () => {
         },
         onSnapshotMeta: (phase, countdownSec) => {
           if (phase === 'countdown') {
+            setHubTab(null);
             raceStartedRef.current = false;
             const c = Math.max(1, countdownSec);
             setCountdownText(`${c}`);
             trackHandleRef.current?.setStartLights(6 - c, false);
           } else if (phase === 'racing' && !raceStartedRef.current) {
+            setHubTab(null);
             raceStartedRef.current = true;
             setCountdownText('GO!');
             trackHandleRef.current?.setStartLights(0, true);
@@ -651,27 +670,63 @@ export const App: React.FC = () => {
         onReconcile: (ackSeq, mine) => {
           predRef.current?.reconcile(ackSeq, mine);
         },
+        onError: () => {
+          setMpBusy(false);
+          setNetStats({ ...netRef.current.stats });
+        },
       });
     },
     [netemEnabled, rebuildVenueWorld, spawnLocalKart]
   );
 
   const handleConnectOnline = useCallback(() => {
-    connectWsRoom(roomInput || 'GP0001', false);
-  }, [connectWsRoom, roomInput]);
+    connectOnlineRoom({
+      intent: roomInput ? 'join' : 'create',
+      roomId: (roomInput || makeRoomCode()).toUpperCase(),
+      trackId: venueRef.current === 'proving-ground' ? 'proving-ground' : trackIdRef.current,
+      kartId: kartIdRef.current,
+      lobbyMode: false,
+    });
+  }, [connectOnlineRoom, roomInput]);
 
-  const handleCreateLobbyRoom = useCallback(() => {
-    const code = makeRoomCode();
-    setRoomInput(code);
-    connectWsRoom(code, true);
-  }, [connectWsRoom]);
+  const handleCreateLobbyRoom = useCallback(
+    (opts: { trackId: TrackId; laps: number; weather: WeatherCondition; kartId: KartClassId }) => {
+      const code = makeRoomCode();
+      setRoomInput(code);
+      setKartId(opts.kartId);
+      kartIdRef.current = opts.kartId;
+      connectOnlineRoom({
+        intent: 'create',
+        roomId: code,
+        trackId: opts.trackId,
+        initialSettings: { trackId: opts.trackId, laps: opts.laps, weather: opts.weather },
+        kartId: opts.kartId,
+        lobbyMode: true,
+      });
+    },
+    [connectOnlineRoom]
+  );
 
-  const handleJoinLobbyRoom = useCallback(() => {
-    connectWsRoom((roomInput || 'GP0001').toUpperCase(), true);
-  }, [connectWsRoom, roomInput]);
+  const handleJoinLobbyRoom = useCallback(
+    (opts: { kartId: KartClassId }) => {
+      const code = roomInput.trim().toUpperCase();
+      setKartId(opts.kartId);
+      kartIdRef.current = opts.kartId;
+      connectOnlineRoom({
+        intent: 'join',
+        roomId: code,
+        trackId: trackIdRef.current,
+        kartId: opts.kartId,
+        lobbyMode: true,
+      });
+    },
+    [connectOnlineRoom, roomInput]
+  );
 
   const handleDisconnectOnline = useCallback(() => {
     netRef.current.disconnect();
+    setMpBusy(false);
+    roomStateRef.current = null;
     setRoomState(null);
     setRaceResults(null);
     const scene = sceneRef.current;
@@ -960,6 +1015,7 @@ export const App: React.FC = () => {
 
         // Update AI Rivals Visuals + Exact Sector-Validated Lap Timing
         const aiPositions: Vec3[] = [];
+        const remoteMarkers: MinimapRacerMarker[] = [];
         for (const ai of aiRacersRef.current) {
           const ap = kw.getKartPose(ai.id);
           const at = kw.getKartTelemetry(ai.id);
@@ -968,6 +1024,7 @@ export const App: React.FC = () => {
             ai.rig.root.quaternion.set(ap.rot.x, ap.rot.y, ap.rot.z, ap.rot.w);
             ai.rig.updateFromTelemetry(at, KART_CONFIGS[ai.kartId]);
             aiPositions.push(ap.pos);
+            remoteMarkers.push({ pos: ap.pos, name: ai.name, color: '#f97316' });
 
             if (!ai.finished) {
               ai.timer.update(
@@ -989,7 +1046,7 @@ export const App: React.FC = () => {
           }
         }
 
-        // Update Online Remote Players + Track Their Real-Time Progress
+        // Update Online Remote Players + Track Their Real-Time Progress & Overhead Nameplates
         const remotePositions: Vec3[] = [...aiPositions];
         const onlineRankEntries: Array<{
           id: string;
@@ -1008,15 +1065,24 @@ export const App: React.FC = () => {
         if (isOnline) {
           const remotes = netRef.current.sampleRemotes();
           const activeIds = new Set<string>();
+          const markerPalette = ['#38bdf8', '#f97316', '#a855f7', '#eab308', '#ec4899'];
           for (const rk of remotes) {
             activeIds.add(rk.id);
             remotePositions.push(rk.pos);
+            const pInfo = roomStateRef.current?.players.find((p) => p.id === rk.id);
+            const slotIdx = pInfo?.slotIndex ?? 1;
+            const markerColor = markerPalette[slotIdx % markerPalette.length]!;
+            const displayName = pInfo?.name ?? rk.id;
+
             let entry = remoteRigsRef.current.get(rk.id);
             if (!entry || entry.kartId !== rk.kartId || entry.trackId !== activeTrack.def.id) {
               if (entry) scene.remove(entry.rig.root);
               const rCfg = KART_CONFIGS[rk.kartId];
-              const newRig = createKartVisualRig(rCfg, 1, { raceNumber: '11' });
+              const newRig = createKartVisualRig(rCfg, slotIdx % 3, {
+                raceNumber: `${(slotIdx + 1) * 11}`,
+              });
               newRig.setHeadVisible(true);
+              newRig.setNameplate(displayName, markerColor);
               scene.add(newRig.root);
               const rTimer = new RaceLapTimer(activeTrack);
               rTimer.update(rk.pos.x, rk.pos.z, 0, undefined, rk.pos.y);
@@ -1028,6 +1094,8 @@ export const App: React.FC = () => {
                 trackId: activeTrack.def.id,
               };
               remoteRigsRef.current.set(rk.id, entry);
+            } else {
+              entry.rig.setNameplate(displayName, markerColor);
             }
             const rCfg = KART_CONFIGS[rk.kartId];
             entry.rig.root.position.set(rk.pos.x, rk.pos.y, rk.pos.z);
@@ -1042,9 +1110,10 @@ export const App: React.FC = () => {
             entry.rig.wheelMeshRR.rotation.x = -entry.spin;
 
             entry.timer.update(rk.pos.x, rk.pos.z, raceStartedRef.current ? frameDt : 0, undefined, rk.pos.y);
+            remoteMarkers.push({ pos: rk.pos, name: displayName, color: markerColor });
             onlineRankEntries.push({
               id: rk.id,
-              name: rk.id,
+              name: displayName,
               isPlayer: false,
               kartId: rk.kartId,
               lapNumber: entry.timer.state.lapNumber,
@@ -1325,8 +1394,15 @@ export const App: React.FC = () => {
           setPlayerPosState({ x: pInterp.x, y: pInterp.y, z: pInterp.z });
           setGhostPosState(ghostSamplePos);
           setRemotePosList(remotePositions);
+          setRemoteMarkerList(remoteMarkers);
           setRacePos(playerPlace);
-          setTotalRacers(isOnline ? 1 + remotePositions.length : venueRef.current === 'quick-race' ? 4 : 1);
+          setTotalRacers(
+            isOnline
+              ? Math.max(1 + remotePositions.length, roomStateRef.current?.players.length ?? 1)
+              : venueRef.current === 'quick-race'
+                ? 4
+                : 1
+          );
           setLapTimingState({ ...timer.state });
           setNetStats({ ...netRef.current.stats });
           if (predRef.current) {
@@ -1444,6 +1520,7 @@ export const App: React.FC = () => {
         playerPos={playerPosState}
         ghostPos={ghostPosState}
         remotePositions={remotePosList}
+        remoteRacers={remoteMarkerList}
         lapTiming={lapTimingState}
         racePos={racePos}
         totalRacers={totalRacers}
@@ -1577,11 +1654,18 @@ export const App: React.FC = () => {
           const me = roomState?.players.find((p) => p.id === netStats.playerId);
           netRef.current.sendLobbyUpdate({ ready: !(me?.ready ?? false) });
         }}
+        onLobbyChangeKart={(kid: KartClassId) => {
+          setKartId(kid);
+          kartIdRef.current = kid;
+          netRef.current.sendLobbyUpdate({ kartId: kid });
+        }}
         onLobbyHostSettings={(settings: Partial<RoomSettings>) => {
           netRef.current.sendLobbyUpdate({ settings });
         }}
         onLobbyStartRace={() => netRef.current.sendStartRace()}
         onLobbyRematch={() => netRef.current.sendRematch()}
+        hasUrlRoomInvite={Boolean(urlRoomParam)}
+        mpBusy={mpBusy}
         onToggleQuality={handleToggleQuality}
         onToggleComfort={handleToggleComfort}
         onToggleAudio={handleToggleMute}
