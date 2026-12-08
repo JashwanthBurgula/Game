@@ -16,6 +16,7 @@ export interface RacerProgressEntry {
   kartId: string;
   lapNumber: number; // 1-based current lap
   progressFrac: number; // 0..1 within current lap
+  hasStartedLap?: boolean;
   raceStarted: boolean;
   finished: boolean;
   finishTimeMs: number | null;
@@ -32,10 +33,11 @@ export function computeProgressScore(entry: RacerProgressEntry): number {
     // Finished racers always rank ahead of active racers; smaller finishTimeMs ranks higher
     return 10000 - entry.finishTimeMs * 0.0001;
   }
-  const adjustedFrac =
-    entry.lapNumber === 1 && !entry.raceStarted && entry.progressFrac > 0.85
-      ? entry.progressFrac - 1
-      : entry.progressFrac;
+  const stillBehindStartLine =
+    entry.lapNumber === 1 &&
+    entry.progressFrac > 0.85 &&
+    (entry.hasStartedLap === false || !entry.raceStarted);
+  const adjustedFrac = stillBehindStartLine ? entry.progressFrac - 1 : entry.progressFrac;
   return entry.lapNumber - 1 + adjustedFrac;
 }
 

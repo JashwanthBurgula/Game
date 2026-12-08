@@ -13,6 +13,7 @@ export interface LapTimingState {
   liveDeltaMs: number | null; // negative = faster than best lap
   currentSector: 1 | 2 | 3;
   lapValid: boolean;
+  hasStartedLap: boolean;
   progressFrac: number;
   lastSFrac: number;
 }
@@ -34,6 +35,7 @@ export class RaceLapTimer {
     liveDeltaMs: null,
     currentSector: 1,
     lapValid: true,
+    hasStartedLap: false,
     progressFrac: 0,
     lastSFrac: 0.99,
   };
@@ -61,6 +63,7 @@ export class RaceLapTimer {
       liveDeltaMs: null,
       currentSector: 1,
       lapValid: true,
+      hasStartedLap: initialSFrac < 0.85,
       progressFrac: initialSFrac,
       lastSFrac: initialSFrac,
     };
@@ -89,6 +92,7 @@ export class RaceLapTimer {
       this.initializedPos = true;
       this.state.lastSFrac = proj.sFrac;
       this.state.progressFrac = proj.sFrac;
+      this.state.hasStartedLap = proj.sFrac < 0.85;
       // Starting just behind finish line -> wait until crossing finish line to begin Lap 1 timer
       this.lapStartSimMs = this.simTimeMs;
       this.sectorStartSimMs = this.simTimeMs;
@@ -99,6 +103,11 @@ export class RaceLapTimer {
     const currFrac = proj.sFrac;
     this.state.lastSFrac = currFrac;
     this.state.progressFrac = currFrac;
+
+    // Handle reversing or being bumped back behind the start line before S1 on Lap 1
+    if (this.state.lapNumber === 1 && this.sectorMask === 0 && prevFrac < 0.15 && currFrac > 0.85) {
+      this.state.hasStartedLap = false;
+    }
 
     // Corner-cut check: sustained deep off-track (> 2.5 m past track edge for > 0.45 s) invalidates lap
     const halfW = proj.widthM * 0.5;
@@ -115,6 +124,7 @@ export class RaceLapTimer {
 
     // Detect Finish/Start line wrap-around crossing (prevFrac > 0.85 && currFrac < 0.15)
     if (prevFrac > 0.85 && currFrac < 0.15) {
+      this.state.hasStartedLap = true;
       const denom = 1 - prevFrac + currFrac;
       const crossAlpha = denom > 1e-5 ? (1 - prevFrac) / denom : 0.5;
       const crossSimMs = this.simTimeMs - dtMs + crossAlpha * dtMs;
@@ -149,6 +159,7 @@ export class RaceLapTimer {
 
     // Sector 1 crossing
     if (prevFrac < s1Frac && currFrac >= s1Frac && (this.sectorMask & 1) === 0) {
+      this.state.hasStartedLap = true;
       const alpha = (s1Frac - prevFrac) / Math.max(1e-5, currFrac - prevFrac);
       const crossSimMs = this.simTimeMs - dtMs + alpha * dtMs;
       this.recordSector(0, crossSimMs - this.sectorStartSimMs);

@@ -306,4 +306,86 @@ describe('Phase 3 — Sunrise Circuit Spline, Trimesh, Lap Timing & 20 Hz Ghost'
     expect(Math.abs(endProj.lateralOffsetM)).toBeLessThan(t1.widthM * 0.5 + 2.4);
     expect(endTel.speedKmh).toBeGreaterThan(55);
   });
+
+  it('9. Real-time race ranking tracks grid -> start line -> overtake -> finish cleanly without AI free lap', () => {
+    const pTimer = new RaceLapTimer(SUNRISE_CIRCUIT);
+    const aiTimer = new RaceLapTimer(SUNRISE_CIRCUIT);
+
+    const gridAi = SUNRISE_CIRCUIT.getGridPose(0);
+    const gridPlayer = SUNRISE_CIRCUIT.getGridPose(3);
+    pTimer.update(gridPlayer.pos.x, gridPlayer.pos.z, 0);
+    aiTimer.update(gridAi.pos.x, gridAi.pos.z, 0);
+
+    // At starting grid, grid0 is ahead of grid3
+    const gridRank = rankRacers([
+      {
+        id: 'player',
+        name: 'Player',
+        isPlayer: true,
+        kartId: 'rookie-rental',
+        lapNumber: pTimer.state.lapNumber,
+        progressFrac: pTimer.state.progressFrac,
+        hasStartedLap: pTimer.state.hasStartedLap,
+        raceStarted: false,
+        finished: false,
+        finishTimeMs: null,
+        bestLapMs: null,
+      },
+      {
+        id: 'ai',
+        name: 'AI',
+        isPlayer: false,
+        kartId: 'rookie-rental',
+        lapNumber: aiTimer.state.lapNumber,
+        progressFrac: aiTimer.state.progressFrac,
+        hasStartedLap: aiTimer.state.hasStartedLap,
+        raceStarted: false,
+        finished: false,
+        finishTimeMs: null,
+        bestLapMs: null,
+      },
+    ]);
+    expect(gridRank.find((r) => r.id === 'ai')!.place).toBe(1);
+    expect(gridRank.find((r) => r.id === 'player')!.place).toBe(2);
+
+    // Both cross start line -> BOTH stay on Lap 1 (no free +1 lap for AI), and player overtakes at 50m
+    const afterStartAi = SUNRISE_CIRCUIT.sampleAtS(12);
+    const afterStartPlayer = SUNRISE_CIRCUIT.sampleAtS(50);
+    aiTimer.update(afterStartAi.pos.x, afterStartAi.pos.z, 0.5);
+    pTimer.update(afterStartPlayer.pos.x, afterStartPlayer.pos.z, 0.5);
+    expect(aiTimer.state.lapNumber).toBe(1);
+    expect(pTimer.state.lapNumber).toBe(1);
+    expect(pTimer.state.hasStartedLap).toBe(true);
+
+    const midRank = rankRacers([
+      {
+        id: 'player',
+        name: 'Player',
+        isPlayer: true,
+        kartId: 'rookie-rental',
+        lapNumber: pTimer.state.lapNumber,
+        progressFrac: pTimer.state.progressFrac,
+        hasStartedLap: pTimer.state.hasStartedLap,
+        raceStarted: true,
+        finished: false,
+        finishTimeMs: null,
+        bestLapMs: null,
+      },
+      {
+        id: 'ai',
+        name: 'AI',
+        isPlayer: false,
+        kartId: 'rookie-rental',
+        lapNumber: aiTimer.state.lapNumber,
+        progressFrac: aiTimer.state.progressFrac,
+        hasStartedLap: aiTimer.state.hasStartedLap,
+        raceStarted: true,
+        finished: false,
+        finishTimeMs: null,
+        bestLapMs: null,
+      },
+    ]);
+    expect(midRank.find((r) => r.id === 'player')!.place).toBe(1);
+    expect(midRank.find((r) => r.id === 'ai')!.place).toBe(2);
+  });
 });

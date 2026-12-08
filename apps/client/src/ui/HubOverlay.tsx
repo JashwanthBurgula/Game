@@ -766,15 +766,18 @@ export const HubOverlay: React.FC<HubOverlayProps> = ({
                     >
                       Weather: {roomState.settings.weather.toUpperCase()}
                     </button>
-                    <button
-                      disabled={!amHost || roomState.phase !== 'lobby'}
-                      onClick={() =>
-                        onLobbyHostSettings({ botsFillEmpty: !roomState.settings.botsFillEmpty })
-                      }
-                      style={btnStyle(roomState.settings.botsFillEmpty, !amHost || roomState.phase !== 'lobby')}
+                    <span
+                      style={{
+                        fontSize: 11,
+                        padding: '5px 9px',
+                        borderRadius: 7,
+                        background: 'rgba(15, 23, 42, 0.9)',
+                        border: '1px solid rgba(56, 189, 248, 0.35)',
+                        color: '#bae6fd',
+                      }}
                     >
-                      Fill AI Bots: {roomState.settings.botsFillEmpty ? 'ON' : 'OFF'}
-                    </button>
+                      Racers: {roomState.players.length}/4 Humans Only (No AI)
+                    </span>
                   </div>
 
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

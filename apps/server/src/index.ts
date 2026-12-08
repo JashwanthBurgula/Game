@@ -2,7 +2,6 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
-  AiKartDriver,
   FIXED_DT,
   KART_CONFIGS,
   KartWorld,
@@ -16,6 +15,7 @@ import {
   packKartState,
   rankRacers,
   sanitizeKartInput,
+  type AiKartDriver,
   type AiKartPerception,
   type ClientToServerMsg,
   type KartClassId,
@@ -142,7 +142,7 @@ function createRoom(requestedId: string | undefined, requestedTrack?: RoomTrackI
     laps: trackId === 'proving-ground' ? 3 : getTrackById(trackId).def.defaultLaps,
     weather: 'dry',
     timeOfDay: 'sunrise',
-    botsFillEmpty: true,
+    botsFillEmpty: false,
   };
   const room: Room = {
     id,
@@ -220,33 +220,11 @@ function startRoomRace(room: Room): void {
     p.finishTimeMs = null;
     p.latestInput = { ...ZERO_INPUT };
     p.timer = track ? new RaceLapTimer(track) : null;
-  }
-
-  if (room.settings.botsFillEmpty && track) {
-    const botNames = ['M. Rossi', 'K. Tanaka', 'L. Weber', 'S. Patel'];
-    while (slot < 4) {
-      const botId = `bot_${slot + 1}`;
-      const botKart: KartClassId =
-        room.players.values().next().value?.kartId ?? 'rookie-rental';
-      const spawn = getSpawnPose(room.settings.trackId, botKart, slot);
-      room.world.addKart({
-        id: botId,
-        kartId: botKart,
-        pos: spawn.pos,
-        yawRad: spawn.yawRad,
-      });
-      room.bots.push({
-        id: botId,
-        name: botNames[slot % botNames.length]!,
-        kartId: botKart,
-        driver: new AiKartDriver('medium', slot),
-        timer: new RaceLapTimer(track),
-        finished: false,
-        finishTimeMs: null,
-      });
-      slot++;
+    if (p.timer) {
+      p.timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
     }
   }
+  // Multiplayer rooms race strictly with the human players who joined (no AI bots)
   room.slotCounter = slot;
 
   // Push fresh welcome positions so connected clients reset their local PredictionEngine on new grid
@@ -540,9 +518,8 @@ wss.on('connection', (ws) => {
           }
           if (s.weather) boundRoom.settings.weather = s.weather;
           if (s.timeOfDay) boundRoom.settings.timeOfDay = s.timeOfDay;
-          if (typeof s.botsFillEmpty === 'boolean') {
-            boundRoom.settings.botsFillEmpty = s.botsFillEmpty;
-          }
+          // Multiplayer rooms always race strictly with connected human players (no AI bots)
+          boundRoom.settings.botsFillEmpty = false;
         }
         broadcastRoomState(boundRoom);
         return;
@@ -790,6 +767,7 @@ function startSimulationLoop(): void {
                 kartId: p.kartId,
                 lapNumber: p.timer?.state.lapNumber ?? 1,
                 progressFrac: p.timer?.state.progressFrac ?? 0,
+                hasStartedLap: p.timer?.state.hasStartedLap ?? true,
                 raceStarted: true,
                 finished: p.finished,
                 finishTimeMs: p.finishTimeMs,
@@ -802,6 +780,7 @@ function startSimulationLoop(): void {
                 kartId: b.kartId,
                 lapNumber: b.timer.state.lapNumber,
                 progressFrac: b.timer.state.progressFrac,
+                hasStartedLap: b.timer.state.hasStartedLap,
                 raceStarted: true,
                 finished: b.finished,
                 finishTimeMs: b.finishTimeMs,

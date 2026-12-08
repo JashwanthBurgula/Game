@@ -94,8 +94,7 @@ interface AiRacerEntry {
   kartId: KartClassId;
   driver: AiKartDriver;
   rig: KartVisualRig;
-  lapCount: number;
-  lastSFrac: number;
+  timer: RaceLapTimer;
   finished: boolean;
   finishTimeMs: number | null;
   bestLapMs: number | null;
@@ -232,7 +231,10 @@ export const App: React.FC = () => {
   const offlineFinishedRef = useRef<boolean>(false);
 
   const remoteRigsRef = useRef<
-    Map<string, { rig: KartVisualRig; kartId: KartClassId; spin: number }>
+    Map<
+      string,
+      { rig: KartVisualRig; kartId: KartClassId; spin: number; timer: RaceLapTimer; trackId: string }
+    >
   >(new Map());
   const touchStateRef = useRef<TouchInputState>({
     steer: 0,
@@ -354,7 +356,16 @@ export const App: React.FC = () => {
       predRef.current = pred;
       netSeqRef.current = 0;
 
-      lapTimerRef.current.reset();
+      lapTimerRef.current = new RaceLapTimer(track);
+      if (venueRef.current !== 'proving-ground') {
+        lapTimerRef.current.update(spawnPos.x, spawnPos.z, 0, undefined, spawnPos.y);
+      }
+      if (netRef.current.stats.connected) {
+        for (const [, entry] of remoteRigsRef.current) {
+          scene.remove(entry.rig.root);
+        }
+        remoteRigsRef.current.clear();
+      }
       ghostRecRef.current.startNewLap();
       offlineRaceElapsedMsRef.current = 0;
       offlineFinishedRef.current = false;
@@ -384,14 +395,15 @@ export const App: React.FC = () => {
           const aiRig = createKartVisualRig(rCfg, rv.livery, { raceNumber: rv.num });
           aiRig.setHeadVisible(true);
           scene.add(aiRig.root);
+          const aiTimer = new RaceLapTimer(track);
+          aiTimer.update(gp.pos.x, gp.pos.z, 0, undefined, gp.pos.y);
           aiRacersRef.current.push({
             id: aiId,
             name: rv.name,
             kartId: rv.kartId,
             driver: new AiKartDriver(aiDiffRef.current, idx),
             rig: aiRig,
-            lapCount: 1,
-            lastSFrac: 0.99,
+            timer: aiTimer,
             finished: false,
             finishTimeMs: null,
             bestLapMs: null,
@@ -946,7 +958,7 @@ export const App: React.FC = () => {
         const cfg = KART_CONFIGS[kartIdRef.current];
         const timer = lapTimerRef.current;
 
-        // Update AI Rivals Visuals + Live Race Position
+        // Update AI Rivals Visuals + Exact Sector-Validated Lap Timing
         const aiPositions: Vec3[] = [];
         for (const ai of aiRacersRef.current) {
           const ap = kw.getKartPose(ai.id);
@@ -957,15 +969,98 @@ export const App: React.FC = () => {
             ai.rig.updateFromTelemetry(at, KART_CONFIGS[ai.kartId]);
             aiPositions.push(ap.pos);
 
-            const proj = activeTrack.projectPoint(ap.pos.x, ap.pos.z, ap.pos.y);
-            if (ai.lastSFrac > 0.85 && proj.sFrac < 0.15) {
-              ai.lapCount += 1;
-              if (ai.lapCount > targetLapsRef.current && !ai.finished) {
+            if (!ai.finished) {
+              ai.timer.update(
+                ap.pos.x,
+                ap.pos.z,
+                raceStartedRef.current ? frameDt : 0,
+                (lapMs, valid) => {
+                  if (valid && (ai.bestLapMs === null || lapMs < ai.bestLapMs)) {
+                    ai.bestLapMs = lapMs;
+                  }
+                },
+                ap.pos.y
+              );
+              if (ai.timer.state.lapNumber > targetLapsRef.current) {
                 ai.finished = true;
                 ai.finishTimeMs = offlineRaceElapsedMsRef.current;
               }
             }
-            ai.lastSFrac = proj.sFrac;
+          }
+        }
+
+        // Update Online Remote Players + Track Their Real-Time Progress
+        const remotePositions: Vec3[] = [...aiPositions];
+        const onlineRankEntries: Array<{
+          id: string;
+          name: string;
+          isPlayer: boolean;
+          kartId: string;
+          lapNumber: number;
+          progressFrac: number;
+          hasStartedLap: boolean;
+          raceStarted: boolean;
+          finished: boolean;
+          finishTimeMs: number | null;
+          bestLapMs: number | null;
+        }> = [];
+
+        if (isOnline) {
+          const remotes = netRef.current.sampleRemotes();
+          const activeIds = new Set<string>();
+          for (const rk of remotes) {
+            activeIds.add(rk.id);
+            remotePositions.push(rk.pos);
+            let entry = remoteRigsRef.current.get(rk.id);
+            if (!entry || entry.kartId !== rk.kartId || entry.trackId !== activeTrack.def.id) {
+              if (entry) scene.remove(entry.rig.root);
+              const rCfg = KART_CONFIGS[rk.kartId];
+              const newRig = createKartVisualRig(rCfg, 1, { raceNumber: '11' });
+              newRig.setHeadVisible(true);
+              scene.add(newRig.root);
+              const rTimer = new RaceLapTimer(activeTrack);
+              rTimer.update(rk.pos.x, rk.pos.z, 0, undefined, rk.pos.y);
+              entry = {
+                rig: newRig,
+                kartId: rk.kartId,
+                spin: 0,
+                timer: rTimer,
+                trackId: activeTrack.def.id,
+              };
+              remoteRigsRef.current.set(rk.id, entry);
+            }
+            const rCfg = KART_CONFIGS[rk.kartId];
+            entry.rig.root.position.set(rk.pos.x, rk.pos.y, rk.pos.z);
+            entry.rig.root.quaternion.set(rk.rot.x, rk.rot.y, rk.rot.z, rk.rot.w);
+            entry.rig.wheelPivotFL.rotation.y = -rk.steerAngleRad;
+            entry.rig.wheelPivotFR.rotation.y = -rk.steerAngleRad;
+            entry.rig.steeringWheelGroup.rotation.z = -rk.steerAngleRad * 1.35;
+            entry.spin += (rk.speedMps / rCfg.rearWheelRadiusM) * frameDt;
+            entry.rig.wheelMeshFL.rotation.x = -entry.spin;
+            entry.rig.wheelMeshFR.rotation.x = -entry.spin;
+            entry.rig.wheelMeshRL.rotation.x = -entry.spin;
+            entry.rig.wheelMeshRR.rotation.x = -entry.spin;
+
+            entry.timer.update(rk.pos.x, rk.pos.z, raceStartedRef.current ? frameDt : 0, undefined, rk.pos.y);
+            onlineRankEntries.push({
+              id: rk.id,
+              name: rk.id,
+              isPlayer: false,
+              kartId: rk.kartId,
+              lapNumber: entry.timer.state.lapNumber,
+              progressFrac: entry.timer.state.progressFrac,
+              hasStartedLap: entry.timer.state.hasStartedLap,
+              raceStarted: raceStartedRef.current,
+              finished: entry.timer.state.lapNumber > targetLapsRef.current,
+              finishTimeMs: null,
+              bestLapMs: entry.timer.state.bestLapMs,
+            });
+          }
+          for (const [id, entry] of remoteRigsRef.current) {
+            if (!activeIds.has(id)) {
+              scene.remove(entry.rig.root);
+              remoteRigsRef.current.delete(id);
+            }
           }
         }
 
@@ -975,7 +1070,7 @@ export const App: React.FC = () => {
           timer.update(
             pInterp.x,
             pInterp.z,
-            frameDt,
+            raceStartedRef.current ? frameDt : 0,
             (lapMs, valid) => {
               if (valid) {
                 const finalized = ghostRecRef.current.finalize(
@@ -1014,27 +1109,25 @@ export const App: React.FC = () => {
                   kartId: kartIdRef.current,
                   lapNumber: timer.state.lapNumber,
                   progressFrac: timer.state.progressFrac,
+                  hasStartedLap: timer.state.hasStartedLap,
                   raceStarted: true,
                   finished: true,
                   finishTimeMs: offlineRaceElapsedMsRef.current,
                   bestLapMs: timer.state.bestLapMs,
                 },
-                ...aiRacersRef.current.map((ai) => {
-                  const ap = kw.getKartPose(ai.id);
-                  const proj = ap ? activeTrack.projectPoint(ap.pos.x, ap.pos.z, ap.pos.y) : null;
-                  return {
-                    id: ai.id,
-                    name: ai.name,
-                    isPlayer: false,
-                    kartId: ai.kartId,
-                    lapNumber: ai.lapCount,
-                    progressFrac: proj?.sFrac ?? ai.lastSFrac,
-                    raceStarted: true,
-                    finished: ai.finished,
-                    finishTimeMs: ai.finishTimeMs,
-                    bestLapMs: ai.bestLapMs,
-                  };
-                }),
+                ...aiRacersRef.current.map((ai) => ({
+                  id: ai.id,
+                  name: ai.name,
+                  isPlayer: false,
+                  kartId: ai.kartId,
+                  lapNumber: ai.timer.state.lapNumber,
+                  progressFrac: ai.timer.state.progressFrac,
+                  hasStartedLap: ai.timer.state.hasStartedLap,
+                  raceStarted: true,
+                  finished: ai.finished,
+                  finishTimeMs: ai.finishTimeMs,
+                  bestLapMs: ai.bestLapMs,
+                })),
               ]);
               const rows: RaceResultRow[] = ranked.map((r) => ({
                 id: r.id,
@@ -1091,27 +1184,27 @@ export const App: React.FC = () => {
             kartId: kartIdRef.current,
             lapNumber: timer.state.lapNumber,
             progressFrac: timer.state.progressFrac,
+            hasStartedLap: timer.state.hasStartedLap,
             raceStarted: raceStartedRef.current,
             finished: offlineFinishedRef.current,
             finishTimeMs: offlineFinishedRef.current ? offlineRaceElapsedMsRef.current : null,
             bestLapMs: timer.state.bestLapMs,
           },
-          ...aiRacersRef.current.map((ai) => {
-            const ap = kw.getKartPose(ai.id);
-            const proj = ap ? activeTrack.projectPoint(ap.pos.x, ap.pos.z, ap.pos.y) : null;
-            return {
-              id: ai.id,
-              name: ai.name,
-              isPlayer: false,
-              kartId: ai.kartId,
-              lapNumber: ai.lapCount,
-              progressFrac: proj?.sFrac ?? ai.lastSFrac,
-              raceStarted: raceStartedRef.current,
-              finished: ai.finished,
-              finishTimeMs: ai.finishTimeMs,
-              bestLapMs: ai.bestLapMs,
-            };
-          }),
+          ...(isOnline
+            ? onlineRankEntries
+            : aiRacersRef.current.map((ai) => ({
+                id: ai.id,
+                name: ai.name,
+                isPlayer: false,
+                kartId: ai.kartId,
+                lapNumber: ai.timer.state.lapNumber,
+                progressFrac: ai.timer.state.progressFrac,
+                hasStartedLap: ai.timer.state.hasStartedLap,
+                raceStarted: raceStartedRef.current,
+                finished: ai.finished,
+                finishTimeMs: ai.finishTimeMs,
+                bestLapMs: ai.bestLapMs,
+              }))),
         ]);
         const playerPlace = rankedLive.find((r) => r.id === LOCAL_KART_ID)?.place ?? 1;
 
@@ -1195,43 +1288,6 @@ export const App: React.FC = () => {
             if (Math.abs(camera.fov - 65) > 0.1) {
               camera.fov = 65;
               camera.updateProjectionMatrix();
-            }
-          }
-        }
-
-        const remotePositions: Vec3[] = [...aiPositions];
-        if (isOnline) {
-          const remotes = netRef.current.sampleRemotes();
-          const activeIds = new Set<string>();
-          for (const rk of remotes) {
-            activeIds.add(rk.id);
-            remotePositions.push(rk.pos);
-            let entry = remoteRigsRef.current.get(rk.id);
-            if (!entry || entry.kartId !== rk.kartId) {
-              if (entry) scene.remove(entry.rig.root);
-              const rCfg = KART_CONFIGS[rk.kartId];
-              const newRig = createKartVisualRig(rCfg, 1, { raceNumber: '11' });
-              newRig.setHeadVisible(true);
-              scene.add(newRig.root);
-              entry = { rig: newRig, kartId: rk.kartId, spin: 0 };
-              remoteRigsRef.current.set(rk.id, entry);
-            }
-            const rCfg = KART_CONFIGS[rk.kartId];
-            entry.rig.root.position.set(rk.pos.x, rk.pos.y, rk.pos.z);
-            entry.rig.root.quaternion.set(rk.rot.x, rk.rot.y, rk.rot.z, rk.rot.w);
-            entry.rig.wheelPivotFL.rotation.y = -rk.steerAngleRad;
-            entry.rig.wheelPivotFR.rotation.y = -rk.steerAngleRad;
-            entry.rig.steeringWheelGroup.rotation.z = -rk.steerAngleRad * 1.35;
-            entry.spin += (rk.speedMps / rCfg.rearWheelRadiusM) * frameDt;
-            entry.rig.wheelMeshFL.rotation.x = -entry.spin;
-            entry.rig.wheelMeshFR.rotation.x = -entry.spin;
-            entry.rig.wheelMeshRL.rotation.x = -entry.spin;
-            entry.rig.wheelMeshRR.rotation.x = -entry.spin;
-          }
-          for (const [id, entry] of remoteRigsRef.current) {
-            if (!activeIds.has(id)) {
-              scene.remove(entry.rig.root);
-              remoteRigsRef.current.delete(id);
             }
           }
         }
