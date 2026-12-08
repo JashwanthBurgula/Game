@@ -84,8 +84,8 @@ export function classifyRuleBased(landmarks: readonly LandmarkPoint[]): GestureL
   const openCount =
     (indexOpen ? 1 : 0) + (middleOpen ? 1 : 0) + (ringOpen ? 1 : 0) + (pinkyOpen ? 1 : 0);
 
-  // Pinch: thumb & index touch while at least middle or ring stays extended (distinguishes pinch from closed fist)
-  if (pinchDist < 0.36 && (middleOpen || ringOpen)) {
+  // Pinch: thumb & index tips deliberately touch (< 0.25 palm units) while middle or ring stays extended
+  if (pinchDist < 0.25 && (middleOpen || ringOpen)) {
     return 'pinch';
   }
   if (openCount >= 3) {
@@ -153,10 +153,10 @@ export class GestureMlpClassifier {
     const hFist = Math.max(0, 1.32 - midTipR) * 4.2 + Math.max(0, 0.08 - extMean) * 2.5;
     const midExtended = Math.max(0, midTipR - midPipR);
     const rngExtended = Math.max(0, rngTipR - rngPipR);
-    const pinchClose = Math.max(0, 0.42 - pinchD);
+    const pinchClose = Math.max(0, 0.30 - pinchD);
     const hPinch =
-      pinchClose > 0.02 && midExtended + rngExtended > 0.12
-        ? pinchClose * 7.5 + midExtended * 1.4
+      pinchClose > 0.02 && midExtended + rngExtended > 0.14
+        ? pinchClose * 9.5 + midExtended * 1.1
         : 0;
     const hNeutral = Math.max(0, 1.65 - Math.abs(extMean - 0.08) * 3.0) * 1.4;
 
@@ -241,7 +241,7 @@ export class GestureStateMachine {
   private readonly minDwellFrames: Record<GestureState, number> = {
     open_palm: 2,
     closed_fist: 2,
-    pinch: 3,
+    pinch: 5,
     neutral_wheel: 2,
     no_hands: 4,
   };

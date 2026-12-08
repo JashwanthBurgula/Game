@@ -42,6 +42,7 @@ export interface UnifiedControls {
   nitro: boolean;
   horn: boolean;
   reset: boolean;
+  autoAccel: boolean;
   lookYawRad: number;
   headLeanRad: number;
   source: InputSource;
@@ -76,7 +77,7 @@ export const DEFAULT_CV_SETTINGS: CvSettings = {
   enabled: false,
   autoThrottle: true,
   nitroEnabled: true,
-  headLookEnabled: true,
+  headLookEnabled: false,
   classifierMode: 'mlp',
   filterPreset: 'balanced',
   steeringRangeDeg: 42,
@@ -106,6 +107,7 @@ export const controls: UnifiedControls = {
   nitro: false,
   horn: false,
   reset: false,
+  autoAccel: false,
   lookYawRad: 0,
   headLeanRad: 0,
   source: 'keyboard',

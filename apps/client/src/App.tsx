@@ -137,6 +137,7 @@ export const App: React.FC = () => {
   const [cvInitializing, setCvInitializing] = useState(false);
   const [cvError, setCvError] = useState<string | null>(null);
   const [cvCalibOpen, setCvCalibOpen] = useState(false);
+  const [autoAccel, setAutoAccel] = useState(false);
   const [playerName, setPlayerName] = useState<string>(() => {
     try {
       return localStorage.getItem('apex_driver_name') || `Driver_${Math.floor(Math.random() * 900 + 100)}`;
@@ -1324,11 +1325,6 @@ export const App: React.FC = () => {
     audioRef.current.unlock();
     const bridge = cvBridgeRef.current;
     bridge.onHorn = () => audioRef.current.triggerHorn();
-    bridge.onReset = () => {
-      if (!netRef.current.stats.connected) {
-        spawnLocalKart(kartIdRef.current);
-      }
-    };
     bridge.onStatusChange = () => {
       setCvEnabled(controls.cvActive);
       setCvInitializing(controls.cvInitializing);
@@ -1340,11 +1336,22 @@ export const App: React.FC = () => {
       setCvEnabled(false);
       setCvInitializing(false);
     } else {
+      controls.autoAccel = bridge.settings.autoThrottle;
+      setAutoAccel(controls.autoAccel);
       setCvInitializing(true);
       setCvError(null);
       void bridge.start();
     }
-  }, [spawnLocalKart]);
+  }, []);
+
+  const handleToggleAutoAccel = useCallback(() => {
+    setAutoAccel((prev) => {
+      const next = !prev;
+      controls.autoAccel = next;
+      cvBridgeRef.current.updateSettings({ autoThrottle: next });
+      return next;
+    });
+  }, []);
 
   const cfg = KART_CONFIGS[kartId];
   const activeTrack = getTrackById(selectedTrackId);
@@ -1427,8 +1434,10 @@ export const App: React.FC = () => {
         }}
         cvEnabled={cvEnabled}
         cvInitializing={cvInitializing}
+        autoAccel={autoAccel}
         inputSource={controls.source}
         onToggleCv={handleToggleCv}
+        onToggleAutoAccel={handleToggleAutoAccel}
       />
       {cvError && (
         <div

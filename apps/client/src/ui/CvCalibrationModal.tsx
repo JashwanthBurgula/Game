@@ -87,7 +87,7 @@ export const CvCalibrationModal: React.FC<CvCalibrationModalProps> = ({
         >
           <div><strong>How to drive (Ergonomic Tip: rest elbows on armrests/desk):</strong></div>
           <div>• Hold both hands up gripping an invisible steering wheel and tilt ±{settings.steeringRangeDeg}° to steer.</div>
-          <div>• <strong>Open Palms</strong> accelerate · <strong>Closed Fists</strong> brake · <strong>Quick forward push</strong> triggers <strong>NITRO</strong> · <strong>Pinch</strong> sounds Horn (hold 1.3s to reset).</div>
+          <div>• <strong>Open Palms</strong> accelerate · <strong>Closed Fists</strong> brake · <strong>Quick forward push</strong> triggers <strong>NITRO</strong> · <strong>Pinch</strong> sounds Horn.</div>
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>

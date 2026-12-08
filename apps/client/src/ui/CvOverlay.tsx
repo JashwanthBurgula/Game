@@ -30,10 +30,11 @@ export const CvOverlay: React.FC<CvOverlayProps> = ({
   useEffect(() => {
     let rafId = 0;
     let lastDrawMs = 0;
+    let lastUiSyncMs = 0;
 
     const renderOverlay = (now: number) => {
       rafId = requestAnimationFrame(renderOverlay);
-      if (now - lastDrawMs < 32) return; // Cap debug canvas at ~30 Hz
+      if (now - lastDrawMs < 40) return; // Cap debug canvas at ~24 Hz
       lastDrawMs = now;
 
       const canvas = canvasRef.current;
@@ -135,7 +136,10 @@ export const CvOverlay: React.FC<CvOverlayProps> = ({
       ctx.fillStyle = '#38bdf8';
       ctx.fillRect(filtX - 4, barY - 6, 8, 11);
 
-      forceRefresh((n) => (n + 1) % 10000);
+      if (now - lastUiSyncMs >= 160) {
+        lastUiSyncMs = now;
+        forceRefresh((n) => (n + 1) % 10000);
+      }
     };
 
     rafId = requestAnimationFrame(renderOverlay);
@@ -176,7 +180,7 @@ export const CvOverlay: React.FC<CvOverlayProps> = ({
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
         <span style={{ fontWeight: 700, color: '#38bdf8' }}>
-          CV WHEEL · {controls.handsDetected}H
+          CV · {controls.handsDetected}H ({bridge.getDelegateInfo().split(' ')[0]})
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
           <button

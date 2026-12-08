@@ -37,7 +37,7 @@ Webcam (640x480 @ 30 Hz via requestVideoFrameCallback)
 | **Throttle** | Open Palms (or Auto-Throttle `ON` to reduce gorilla-arm fatigue) | Analog Gas (`0` to `1`) |
 | **Brake / Reverse** | Closed Fists (`stableGesture === 'closed_fist'`) | Full Hydraulic Brake (`1.0`) |
 | **Nitro Boost** | Quick forward push of both hands toward camera (palm-scale surge `>1.24x` baseline) | Rechargeable N2O Drive Torque Boost + Blue Exhaust Plume + FOV Punch |
-| **Horn / Reset** | Thumb-Index Pinch (`40 ms` tap = Horn, `1.35 s` hold = Track Reset offline) | Dual-tone Kart Horn / Reset |
+| **Horn** | Thumb-Index Pinch (`50 ms` deliberate touch) | Dual-tone Kart Horn (Reset stays strictly on `R` / HUD button) |
 | **Multimodal Head Pose** | Face Landmarker yaw + roll (`6°` center dead zone) + Eye Aspect Ratio (`EAR < 0.205`) | Cockpit Look Yaw, Body Lean & Drowsiness Alert |
 
 ## 3. Research & Ablation Methodology

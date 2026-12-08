@@ -18,7 +18,7 @@ Click **`CV`** in the top bar (or **`HUB -> Settings -> Enable Webcam Steering`*
 - **Virtual Wheel Steering**: Hold two hands like a wheel (`atan2` wrist angle, `±42°` range, `5°` dead zone, `1.45` expo curve, **One Euro filter**).
 - **Throttle / Brake**: **Open Palms** accelerate (or toggle **Auto-Throttle** to prevent arm fatigue); **Closed Fists** brake.
 - **Nitro Boost**: Quick forward push of both hands toward the camera triggers rechargeable **N2O** torque boost + exhaust flame.
-- **Horn / Track Reset**: **Thumb-Index Pinch** triggers the dual-tone kart horn (`1.35 s` hold resets offline).
+- **Horn**: **Thumb-Index Pinch** triggers the dual-tone kart horn (reset remains on `[R]` / HUD bar so driving grips never reset your race).
 - **Face Head-Look & Drowsiness**: MediaPipe Face Landmarker tracks head yaw/roll for cockpit camera look and **Eye Aspect Ratio (EAR)** for fatigue alerts.
 - **Safety Fallbacks**: Keyboard (`WASD` / `Space` / `H`), Touch, and USB Gamepads override CV instantaneously, and hand-tracking loss holds briefly then decays smoothly to center without snapping.
 

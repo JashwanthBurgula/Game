@@ -80,8 +80,10 @@ interface CockpitHudProps {
   onToggleAutoShift: () => void;
   cvEnabled: boolean;
   cvInitializing: boolean;
+  autoAccel: boolean;
   inputSource: InputSource;
   onToggleCv: () => void;
+  onToggleAutoAccel: () => void;
 }
 
 function sectorColorHex(s: SectorStatus): string {
@@ -138,8 +140,10 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onToggleAutoShift,
   cvEnabled,
   cvInitializing,
+  autoAccel,
   inputSource,
   onToggleCv,
+  onToggleAutoAccel,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const cfg = KART_CONFIGS[kartId];
@@ -243,6 +247,19 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           >
             <IconWebcam size={14} color={cvEnabled ? '#4ade80' : 'currentColor'} />
             <span>{cvInitializing ? 'CV...' : cvEnabled ? 'CV ON' : 'CV'}</span>
+          </button>
+
+          <button
+            onClick={onToggleAutoAccel}
+            style={{
+              ...iconBtnStyle(autoAccel),
+              ...(autoAccel
+                ? { borderColor: '#22c55e', background: 'rgba(34, 197, 94, 0.22)', color: '#dcfce7' }
+                : {}),
+            }}
+            title="Auto Acceleration (Steer hands-free; brake/fists slow down)"
+          >
+            <span>{autoAccel ? 'AUTO GAS: ON' : 'AUTO GAS'}</span>
           </button>
 
           <button onClick={onToggleF3} style={iconBtnStyle(f3Visible)} title="F3 Telemetry">

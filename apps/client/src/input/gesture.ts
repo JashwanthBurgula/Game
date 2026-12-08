@@ -177,7 +177,7 @@ export class GestureVisionBridge {
           w.terminate();
           reject(new Error(err.message || 'CV Worker failed to start'));
         };
-        w.postMessage({ type: 'init', origin, enableFace: true });
+        w.postMessage({ type: 'init', origin, enableFace: this.settings.headLookEnabled });
       });
 
       this.delegateInfo = `Worker (${workerReady.delegate})`;
@@ -186,14 +186,14 @@ export class GestureVisionBridge {
         this.worker?.postMessage({ type: 'set_calibration', profile: savedCalib });
       }
     } catch {
-      // Fallback: run off-render at 30 Hz on main thread if Vite/browser restricts module-worker WASM
+      // Fallback: run off-render at ~22 Hz on main thread if Vite/browser restricts module-worker WASM
       const proc = new CvPipelineProcessor();
-      const info = await proc.init(origin, true);
+      const info = await proc.init(origin, this.settings.headLookEnabled);
       proc.updateSettings(this.settings);
       if (savedCalib) proc.setCalibration(savedCalib);
       this.fallbackProc = proc;
       this.usingWorker = false;
-      this.delegateInfo = `MainThread-30Hz (${info.delegate})`;
+      this.delegateInfo = `MainThread (${info.delegate})`;
     }
   }
 
@@ -205,13 +205,17 @@ export class GestureVisionBridge {
 
     if (typeof v.requestVideoFrameCallback === 'function') {
       this.rvfcHandle = v.requestVideoFrameCallback(() => {
-        void this.onCameraFrame();
+        const now = performance.now();
+        if (now - this.lastFallbackFrameMs >= 42) {
+          this.lastFallbackFrameMs = now;
+          void this.onCameraFrame();
+        }
         this.scheduleNextFrame();
       });
     } else {
       this.rafFallbackHandle = requestAnimationFrame(() => {
         const now = performance.now();
-        if (now - this.lastFallbackFrameMs >= 32) {
+        if (now - this.lastFallbackFrameMs >= 42) {
           this.lastFallbackFrameMs = now;
           void this.onCameraFrame();
         }

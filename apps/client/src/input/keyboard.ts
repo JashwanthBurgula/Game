@@ -78,7 +78,7 @@ export class InputController {
   public consumeActions(): InputActions {
     const out: InputActions = {
       toggleTelemetry: this.pendingActions.toggleTelemetry,
-      resetKart: this.pendingActions.resetKart || controls.reset,
+      resetKart: this.pendingActions.resetKart,
       cycleCamera: this.pendingActions.cycleCamera,
       horn: this.pendingActions.horn || controls.horn,
     };
@@ -196,8 +196,8 @@ export class InputController {
       const smoothAlpha = 1 - Math.exp(-18 * dt);
       this.gestureSteer += (controls.steer - this.gestureSteer) * smoothAlpha;
       outSteer = clamp(this.gestureSteer * clamp(this.steerSensitivity, 0.75, 1.35), -1, 1);
-      outThrottle = Math.max(outThrottle, controls.throttle);
       outBrake = Math.max(outBrake, controls.brake);
+      outThrottle = Math.max(outThrottle, controls.throttle);
       nitro = nitro || controls.nitro;
       controls.source = 'gesture';
     } else if (padActive) {
@@ -209,6 +209,10 @@ export class InputController {
     } else {
       this.gestureSteer = outSteer;
       controls.source = 'keyboard';
+    }
+
+    if (controls.autoAccel && outBrake < 0.15) {
+      outThrottle = Math.max(outThrottle, 0.95);
     }
 
     return {

@@ -67,12 +67,16 @@ export class CvPipelineProcessor {
   private prevGestureState: GestureState = 'no_hands';
   private pinchStartMs = 0;
   private hornFiredForPinch = false;
-  private resetFiredForPinch = false;
   private pendingFaceCalib = false;
   private faceCounter = 0;
+  private cachedOrigin = '';
+  private cachedDelegate: 'GPU' | 'CPU' = 'GPU';
+  private cachedFileset: WasmFileset | null = null;
+  private faceLoading = false;
 
-  public async init(origin: string, enableFace = true): Promise<{ delegate: string; faceEnabled: boolean }> {
+  public async init(origin: string, enableFace = false): Promise<{ delegate: string; faceEnabled: boolean }> {
     const cleanOrigin = origin.replace(/\/$/, '');
+    this.cachedOrigin = cleanOrigin;
     const wasmModuleFileset: WasmFileset = {
       wasmLoaderPath: `${cleanOrigin}/mediapipe/wasm/vision_wasm_module_internal.js`,
       wasmBinaryPath: `${cleanOrigin}/mediapipe/wasm/vision_wasm_module_internal.wasm`,
@@ -117,28 +121,45 @@ export class CvPipelineProcessor {
       }
     }
 
+    this.cachedFileset = fileset;
+    this.cachedDelegate = delegateUsed;
+
     let faceReady = false;
     if (enableFace) {
-      try {
-        this.faceLandmarker = await FaceLandmarker.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: faceModelUrl, delegate: delegateUsed },
-          runningMode: 'VIDEO',
-          numFaces: 1,
-          minFaceDetectionConfidence: 0.5,
-          minFacePresenceConfidence: 0.5,
-          minTrackingConfidence: 0.5,
-        });
-        faceReady = true;
-      } catch {
-        this.faceLandmarker = null;
-      }
+      faceReady = await this.ensureFaceLandmarker(faceModelUrl);
     }
 
     return { delegate: delegateUsed, faceEnabled: faceReady };
   }
 
+  private async ensureFaceLandmarker(faceModelUrl?: string): Promise<boolean> {
+    if (this.faceLandmarker) return true;
+    if (this.faceLoading || !this.cachedFileset) return false;
+    this.faceLoading = true;
+    const url = faceModelUrl ?? `${this.cachedOrigin}/mediapipe/models/face_landmarker.task`;
+    try {
+      this.faceLandmarker = await FaceLandmarker.createFromOptions(this.cachedFileset, {
+        baseOptions: { modelAssetPath: url, delegate: this.cachedDelegate },
+        runningMode: 'VIDEO',
+        numFaces: 1,
+        minFaceDetectionConfidence: 0.5,
+        minFacePresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5,
+      });
+      return true;
+    } catch {
+      this.faceLandmarker = null;
+      return false;
+    } finally {
+      this.faceLoading = false;
+    }
+  }
+
   public updateSettings(next: Partial<CvSettings>): void {
     this.settings = { ...this.settings, ...next };
+    if (this.settings.headLookEnabled && !this.faceLandmarker) {
+      void this.ensureFaceLandmarker();
+    }
   }
 
   public startCalibration(nowMs: number): void {
@@ -248,26 +269,20 @@ export class CvPipelineProcessor {
     }
 
     let hornEdge = false;
-    let resetEdge = false;
     if (stableGesture === 'pinch') {
       if (this.prevGestureState !== 'pinch') {
         this.pinchStartMs = t0;
         this.hornFiredForPinch = false;
-        this.resetFiredForPinch = false;
       }
       const heldMs = t0 - this.pinchStartMs;
-      if (!this.hornFiredForPinch && heldMs >= 40) {
+      if (!this.hornFiredForPinch && heldMs >= 50) {
         hornEdge = true;
         this.hornFiredForPinch = true;
       }
-      if (!this.resetFiredForPinch && heldMs >= 1350) {
-        resetEdge = true;
-        this.resetFiredForPinch = true;
-      }
     } else {
       this.hornFiredForPinch = false;
-      this.resetFiredForPinch = false;
     }
+    const resetEdge = false;
     this.prevGestureState = stableGesture;
 
     const faceOut = this.faceProc.update(faceLandmarks, t0, dtSec, this.settings.mirrorWebcam);
