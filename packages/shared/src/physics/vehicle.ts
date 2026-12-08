@@ -36,6 +36,7 @@ export interface KartInput {
   steer: number; // -1 (left) .. +1 (right)
   shiftUp: boolean;
   shiftDown: boolean;
+  nitro?: boolean;
 }
 
 export interface WheelTelemetry {
@@ -68,6 +69,8 @@ export interface KartTelemetry {
   insideRearLift: boolean;
   revLimiterActive: boolean;
   slipstreamReduction: number;
+  nitroCharge?: number;
+  nitroActive?: boolean;
   wheels: [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry];
 }
 
@@ -141,6 +144,8 @@ interface InternalKart {
   telemetry: KartTelemetry;
   slipstreamReduction: number;
   surfaceTimeAccum: number;
+  nitroCharge: number;
+  nitroActive: boolean;
 }
 
 export class KartWorld {
@@ -299,6 +304,8 @@ export class KartWorld {
       prevShiftDown: false,
       slipstreamReduction: 0,
       surfaceTimeAccum: 0,
+      nitroCharge: 1.0,
+      nitroActive: false,
       telemetry: {
         speedMps: 0,
         speedKmh: 0,
@@ -311,6 +318,8 @@ export class KartWorld {
         insideRearLift: false,
         revLimiterActive: false,
         slipstreamReduction: 0,
+        nitroCharge: 1.0,
+        nitroActive: false,
         wheels: initWheels,
       },
     };
@@ -862,6 +871,23 @@ export class KartWorld {
       forwardSpeed < 0.12 &&
       forwardSpeed > -3.6;
 
+    const nitroRequested = Boolean(input.nitro);
+    const canNitro =
+      nitroRequested &&
+      kart.nitroCharge > 0.04 &&
+      input.brake < 0.3 &&
+      speedMps > 1.2;
+    if (canNitro) {
+      kart.nitroActive = true;
+      kart.nitroCharge = clamp(kart.nitroCharge - dt * 0.36, 0, 1);
+      body.addForce(scale3(localFwd, 210 * clamp(input.throttle + 0.35, 0.35, 1)), true);
+    } else {
+      kart.nitroActive = false;
+      const regenRate = input.brake > 0.2 ? 0.24 : 0.14;
+      kart.nitroCharge = clamp(kart.nitroCharge + dt * regenRate, 0, 1);
+    }
+    const nitroDriveMult = kart.nitroActive ? 1.26 : 1.0;
+
     if (reversing) {
       const revTorque = -95 * brakeInput;
       kart.drivetrain.rearAxleOmega = this.integrateSolidAxle(
@@ -874,7 +900,7 @@ export class KartWorld {
     } else {
       kart.drivetrain.rearAxleOmega = this.integrateSolidAxle(
         kart.drivetrain.rearAxleOmega,
-        dtResult.driveTorqueAtAxleNm + rearTireReactionTorqueNm,
+        dtResult.driveTorqueAtAxleNm * nitroDriveMult + rearTireReactionTorqueNm,
         rearBrakeTorque,
         effectiveAxleInertia,
         dt
@@ -992,6 +1018,8 @@ export class KartWorld {
       insideRearLift,
       revLimiterActive: dtResult.revLimiterActive,
       slipstreamReduction: kart.slipstreamReduction,
+      nitroCharge: kart.nitroCharge,
+      nitroActive: kart.nitroActive,
       wheels: telemetryWheels as [WheelTelemetry, WheelTelemetry, WheelTelemetry, WheelTelemetry],
     };
   }

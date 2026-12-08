@@ -33,7 +33,11 @@ import {
   type WeatherCondition,
 } from '@apex/shared';
 import { KartAudioEngine } from './audio/kartAudio.js';
+import { controls } from './input/controls.js';
+import { GestureVisionBridge } from './input/gesture.js';
 import { InputController } from './input/keyboard.js';
+import { CvCalibrationModal } from './ui/CvCalibrationModal.js';
+import { CvOverlay } from './ui/CvOverlay.js';
 import { GameNetClient, type NetStats } from './net/clientNet.js';
 import { buildProceduralEnvMap } from './render/envMap.js';
 import { createKartVisualRig, type KartVisualRig } from './render/kartMesh.js';
@@ -67,6 +71,7 @@ const ZERO_INPUT: KartInput = {
   steer: 0,
   shiftUp: false,
   shiftDown: false,
+  nitro: false,
 };
 
 function isCoarsePointer(): boolean {
@@ -128,6 +133,10 @@ export const App: React.FC = () => {
   const [audioMuted, setAudioMuted] = useState(false);
   const [comfortMode, setComfortMode] = useState(false);
   const [netemEnabled, setNetemEnabled] = useState(false);
+  const [cvEnabled, setCvEnabled] = useState(false);
+  const [cvInitializing, setCvInitializing] = useState(false);
+  const [cvError, setCvError] = useState<string | null>(null);
+  const [cvCalibOpen, setCvCalibOpen] = useState(false);
   const [playerName, setPlayerName] = useState<string>(() => {
     try {
       return localStorage.getItem('apex_driver_name') || `Driver_${Math.floor(Math.random() * 900 + 100)}`;
@@ -211,6 +220,7 @@ export const App: React.FC = () => {
   const trackHandleRef = useRef<TrackSceneHandle | null>(null);
   const provingGroupRef = useRef<THREE.Group | null>(null);
   const audioRef = useRef<KartAudioEngine>(new KartAudioEngine());
+  const cvBridgeRef = useRef<GestureVisionBridge>(new GestureVisionBridge());
   const lapTimerRef = useRef<RaceLapTimer>(new RaceLapTimer(SUNRISE_CIRCUIT));
   const ghostRecRef = useRef<GhostRecorder>(new GhostRecorder());
   const ghostPlayerRef = useRef<GhostPlayer>(new GhostPlayer());
@@ -742,6 +752,7 @@ export const App: React.FC = () => {
       let autoShiftCooldownS = 0;
       let lowFpsStrikes = 0;
       let shadowsForcedOff = isSoftwareWebGL;
+      let currentTrueFps = 60;
 
       const applySmartAutoShift = (
         sampled: KartInput,
@@ -805,6 +816,7 @@ export const App: React.FC = () => {
         if (actions.toggleTelemetry) setF3Visible((v) => !v);
         if (actions.resetKart && !netRef.current.stats.connected) spawnLocalKart(kartIdRef.current);
         if (actions.cycleCamera) handleCycleCamera();
+        if (actions.horn) audioRef.current.triggerHorn();
 
         const isOnline = netRef.current.stats.connected && predRef.current !== null;
         const pausedOffline = !isOnline && hubTabRef.current !== null;
@@ -1146,12 +1158,15 @@ export const App: React.FC = () => {
 
             camera.position.copy(eyeLocal);
             const leanAngle = comfort ? 0 : THREE.MathUtils.clamp(tel.latG * 0.032, -0.055, 0.055);
+            const headLean = comfort ? 0 : (controls.cvActive && controls.faceDetected ? controls.headLeanRad * 0.45 : 0);
             camera.up
-              .set(Math.sin(leanAngle), Math.cos(leanAngle), 0)
+              .set(Math.sin(leanAngle + headLean), Math.cos(leanAngle + headLean), 0)
               .applyQuaternion(qInterp);
             camera.lookAt(lookLocal);
 
-            const targetFov = comfort ? 86 : 86 + Math.min(12, tel.speedKmh * 0.095);
+            const targetFov = comfort
+              ? 86
+              : 86 + Math.min(12, tel.speedKmh * 0.095) + (tel.nitroActive ? 7.5 : 0);
             if (Math.abs(camera.fov - targetFov) > 0.1) {
               camera.fov = targetFov;
               camera.updateProjectionMatrix();
@@ -1232,6 +1247,7 @@ export const App: React.FC = () => {
         hudAccum += frameDt;
         if (wallFpsAccum >= 0.5) {
           const trueFps = Math.round(frameCount / wallFpsAccum);
+          currentTrueFps = trueFps;
           setFps(trueFps);
           if (trueFps < 34 && (!shadowsForcedOff || trueFps < 22)) {
             lowFpsStrikes += 1;
@@ -1259,6 +1275,24 @@ export const App: React.FC = () => {
           if (predRef.current) {
             setReconcileMetrics({ ...predRef.current.metrics });
           }
+          if (controls.cvActive) {
+            const anyOff = tel.wheels.some((w) => w.contact && (w.surface === 'grass' || w.surface === 'gravel'));
+            cvBridgeRef.current.metrics.pushSample({
+              tMs: now,
+              source: controls.source,
+              gameFps: currentTrueFps,
+              cvFps: controls.cvFps,
+              inferMs: controls.inferMs,
+              totalLatencyMs: controls.totalLatencyMs,
+              rawSteer: controls.rawNormalizedSteer,
+              filteredSteer: controls.filteredSteer,
+              throttle: latestInput.throttle,
+              brake: latestInput.brake,
+              speedKmh: tel.speedKmh,
+              offTrack: anyOff,
+              ruleMatchMlp: controls.ruleGesture === controls.mlpGesture,
+            });
+          }
           hudAccum = 0;
         }
       };
@@ -1268,6 +1302,7 @@ export const App: React.FC = () => {
 
     const netInst = netRef.current;
     const audioInst = audioRef.current;
+    const cvInst = cvBridgeRef.current;
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
@@ -1276,6 +1311,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', unlockAudio);
       inputCtrl.detach();
       netInst.disconnect();
+      cvInst.stop();
       audioInst.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
@@ -1283,6 +1319,32 @@ export const App: React.FC = () => {
       }
     };
   }, [handleCycleCamera, rebuildVenueWorld, spawnLocalKart, getCompiledTrack]);
+
+  const handleToggleCv = useCallback(() => {
+    audioRef.current.unlock();
+    const bridge = cvBridgeRef.current;
+    bridge.onHorn = () => audioRef.current.triggerHorn();
+    bridge.onReset = () => {
+      if (!netRef.current.stats.connected) {
+        spawnLocalKart(kartIdRef.current);
+      }
+    };
+    bridge.onStatusChange = () => {
+      setCvEnabled(controls.cvActive);
+      setCvInitializing(controls.cvInitializing);
+      setCvError(controls.cvError);
+    };
+
+    if (controls.cvActive || controls.cvInitializing) {
+      bridge.stop();
+      setCvEnabled(false);
+      setCvInitializing(false);
+    } else {
+      setCvInitializing(true);
+      setCvError(null);
+      void bridge.start();
+    }
+  }, [spawnLocalKart]);
 
   const cfg = KART_CONFIGS[kartId];
   const activeTrack = getTrackById(selectedTrackId);
@@ -1363,6 +1425,42 @@ export const App: React.FC = () => {
             return next;
           });
         }}
+        cvEnabled={cvEnabled}
+        cvInitializing={cvInitializing}
+        inputSource={controls.source}
+        onToggleCv={handleToggleCv}
+      />
+      {cvError && (
+        <div
+          className="mono"
+          style={{
+            position: 'fixed',
+            bottom: 84,
+            left: 14,
+            maxWidth: 300,
+            background: 'rgba(127, 29, 29, 0.92)',
+            border: '1px solid #ef4444',
+            color: '#fecaca',
+            padding: '8px 10px',
+            borderRadius: 10,
+            fontSize: 11,
+            zIndex: 30,
+          }}
+        >
+          CV Error: {cvError}
+        </div>
+      )}
+      {cvEnabled && (
+        <CvOverlay
+          bridge={cvBridgeRef.current}
+          onOpenCalibration={() => setCvCalibOpen(true)}
+          onDisableCv={handleToggleCv}
+        />
+      )}
+      <CvCalibrationModal
+        open={cvCalibOpen}
+        bridge={cvBridgeRef.current}
+        onClose={() => setCvCalibOpen(false)}
       />
       <HubOverlay
         openTab={hubTab}
@@ -1434,6 +1532,13 @@ export const App: React.FC = () => {
           inputCtrlRef.current?.setCalibration(steerSensRef.current, val);
         }}
         onDismissResults={() => setRaceResults(null)}
+        cvBridge={cvBridgeRef.current}
+        cvEnabled={cvEnabled}
+        onToggleCv={handleToggleCv}
+        onOpenCvCalibration={() => {
+          setHubTab(null);
+          setCvCalibOpen(true);
+        }}
       />
       <TouchControls
         visible={touchEnabled}

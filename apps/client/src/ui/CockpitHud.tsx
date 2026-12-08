@@ -24,8 +24,10 @@ import {
   IconSteeringWheel,
   IconTouch,
   IconTrack,
+  IconWebcam,
 } from './Icons.js';
 import { Minimap } from './Minimap.js';
+import type { InputSource } from '../input/controls.js';
 
 export type CameraMode = 'driver' | 'chase' | 'orbit';
 export type VenueMode = 'quick-race' | 'time-trial' | 'free-practice' | 'proving-ground';
@@ -76,6 +78,10 @@ interface CockpitHudProps {
   onOpenHub: () => void;
   autoShift: boolean;
   onToggleAutoShift: () => void;
+  cvEnabled: boolean;
+  cvInitializing: boolean;
+  inputSource: InputSource;
+  onToggleCv: () => void;
 }
 
 function sectorColorHex(s: SectorStatus): string {
@@ -130,6 +136,10 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onOpenHub,
   autoShift,
   onToggleAutoShift,
+  cvEnabled,
+  cvInitializing,
+  inputSource,
+  onToggleCv,
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const cfg = KART_CONFIGS[kartId];
@@ -219,6 +229,20 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
 
           <button onClick={onToggleTouch} style={iconBtnStyle(touchEnabled)} title="Mobile Touch Controls">
             <IconTouch size={14} />
+          </button>
+
+          <button
+            onClick={onToggleCv}
+            style={{
+              ...iconBtnStyle(cvEnabled),
+              ...(cvEnabled
+                ? { borderColor: '#4ade80', background: 'rgba(34, 197, 94, 0.2)' }
+                : {}),
+            }}
+            title="Hand-Gesture Steering Wheel (Webcam CV)"
+          >
+            <IconWebcam size={14} color={cvEnabled ? '#4ade80' : 'currentColor'} />
+            <span>{cvInitializing ? 'CV...' : cvEnabled ? 'CV ON' : 'CV'}</span>
           </button>
 
           <button onClick={onToggleF3} style={iconBtnStyle(f3Visible)} title="F3 Telemetry">
@@ -629,6 +653,31 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               <div style={{ flex: 1, height: 3, background: '#1e293b', borderRadius: 2 }}>
                 <div style={{ width: `${input.throttle * 100}%`, height: '100%', background: '#22c55e' }} />
               </div>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+              <span
+                style={{
+                  fontSize: 8.5,
+                  fontWeight: 800,
+                  color: telemetry.nitroActive ? '#e879f9' : '#38bdf8',
+                }}
+              >
+                {telemetry.nitroActive ? 'NITRO!' : 'N2O'}
+              </span>
+              <div style={{ flex: 1, height: 3.5, background: '#1e293b', borderRadius: 2, overflow: 'hidden' }}>
+                <div
+                  style={{
+                    width: `${Math.round((telemetry.nitroCharge ?? 1) * 100)}%`,
+                    height: '100%',
+                    background: telemetry.nitroActive
+                      ? 'linear-gradient(90deg, #38bdf8, #d946ef)'
+                      : '#0ea5e9',
+                  }}
+                />
+              </div>
+              <span style={{ fontSize: 8.5, color: '#94a3b8' }}>
+                {inputSource === 'gesture' ? 'CV' : inputSource.toUpperCase().slice(0, 3)}
+              </span>
             </div>
           </div>
         </div>

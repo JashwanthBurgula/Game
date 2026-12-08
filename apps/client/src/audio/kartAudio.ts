@@ -167,6 +167,38 @@ export class KartAudioEngine {
     }
   }
 
+  public triggerHorn(): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const gain = this.ctx.createGain();
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    oscA.type = 'sawtooth';
+    oscB.type = 'triangle';
+    oscA.frequency.setValueAtTime(415, t);
+    oscB.frequency.setValueAtTime(523.25, t);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(920, t);
+    filter.Q.value = 1.6;
+
+    gain.gain.setValueAtTime(0.001, t);
+    gain.gain.linearRampToValueAtTime(0.24, t + 0.02);
+    gain.gain.setValueAtTime(0.22, t + 0.19);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
+
+    oscA.connect(filter);
+    oscB.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.masterGain);
+
+    oscA.start(t);
+    oscB.start(t);
+    oscA.stop(t + 0.32);
+    oscB.stop(t + 0.32);
+  }
+
   public update(tel: KartTelemetry, cfg: KartConfig, throttle: number): void {
     if (!this.initialized || !this.ctx) return;
     const t = this.ctx.currentTime;
@@ -230,10 +262,15 @@ export class KartAudioEngine {
     this.rumbleGain?.gain.setTargetAtTime(roughFactor * speedGate * 0.35, t, 0.03);
     this.rumbleFilter?.frequency.setTargetAtTime(85 + tel.speedKmh * 1.4, t, 0.03);
 
-    // 4. Wind rush
+    // 4. Wind rush (+ nitro jet surge)
     const windAmt = Math.max(0, (tel.speedKmh - 30) / 95);
-    this.windGain?.gain.setTargetAtTime(windAmt * windAmt * 0.22, t, 0.05);
-    this.windFilter?.frequency.setTargetAtTime(350 + tel.speedKmh * 6.5, t, 0.05);
+    const nitroBoostAudio = tel.nitroActive ? 0.14 : 0;
+    this.windGain?.gain.setTargetAtTime(windAmt * windAmt * 0.22 + nitroBoostAudio, t, 0.04);
+    this.windFilter?.frequency.setTargetAtTime(
+      350 + tel.speedKmh * 6.5 + (tel.nitroActive ? 850 : 0),
+      t,
+      0.04
+    );
   }
 
   public dispose(): void {

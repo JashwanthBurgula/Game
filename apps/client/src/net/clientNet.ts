@@ -194,6 +194,7 @@ export class GameNetClient {
       steer: input.steer,
       shiftUp: input.shiftUp,
       shiftDown: input.shiftDown,
+      nitro: Boolean(input.nitro),
       redundant,
     };
     this.recentInputs.push({ seq, ...input });

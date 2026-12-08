@@ -23,10 +23,14 @@ import {
   IconTrack,
   IconTrophy,
   IconUsers,
+  IconWebcam,
   IconWrench,
 } from './Icons.js';
 import type { QualityPreset, VenueMode } from './CockpitHud.js';
 import type { NetStats } from '../net/clientNet.js';
+import type { GestureVisionBridge } from '../input/gesture.js';
+import type { ExportedMlpWeights } from '../vision/classifier.js';
+import type { CameraHeightTag, HandSizeTag, LightingCondition } from '../tools/recorder.js';
 
 export type HubTab = 'race' | 'garage' | 'multiplayer' | 'records' | 'settings';
 
@@ -90,6 +94,10 @@ interface HubOverlayProps {
   onChangeSteerSensitivity: (val: number) => void;
   onChangeSteerDeadzone: (val: number) => void;
   onDismissResults: () => void;
+  cvBridge: GestureVisionBridge;
+  cvEnabled: boolean;
+  onToggleCv: () => void;
+  onOpenCvCalibration: () => void;
 }
 
 const CARD_STYLE: React.CSSProperties = {
@@ -159,6 +167,10 @@ export const HubOverlay: React.FC<HubOverlayProps> = ({
   onChangeSteerSensitivity,
   onChangeSteerDeadzone,
   onDismissResults,
+  cvBridge,
+  cvEnabled,
+  onToggleCv,
+  onOpenCvCalibration,
 }) => {
   const [draftVenue, setDraftVenue] = useState<VenueMode>(venue);
   const [draftTrack, setDraftTrack] = useState<TrackId>(selectedTrackId);
@@ -167,6 +179,8 @@ export const HubOverlay: React.FC<HubOverlayProps> = ({
   const [draftDiff, setDraftDiff] = useState<'easy' | 'medium' | 'hard' | 'pro'>(aiDifficulty);
   const [hoveredTooltip, setHoveredTooltip] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [cvWeightMsg, setCvWeightMsg] = useState<string | null>(null);
+  const [, bumpCvUi] = useState(0);
 
   // Race Podium / Results Modal
   if (raceResults && !openTab) {
@@ -879,6 +893,153 @@ export const HubOverlay: React.FC<HubOverlayProps> = ({
                     onChange={(e) => onChangeSteerDeadzone(Number(e.target.value))}
                   />
                 </label>
+              </div>
+
+              {/* Hand-Gesture Computer Vision & Custom ML Lab */}
+              <div
+                style={{
+                  marginTop: 6,
+                  paddingTop: 10,
+                  borderTop: '1px solid rgba(148, 163, 184, 0.2)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 700, color: '#38bdf8' }}>
+                    Hand-Gesture Computer Vision & Custom ML
+                  </span>
+                  <span style={{ fontSize: 10.5, color: '#4ade80' }}>
+                    Privacy: 100% on-device (no video uploaded)
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button onClick={onToggleCv} style={btnStyle(cvEnabled)}>
+                    <IconWebcam size={14} /> {cvEnabled ? 'Webcam CV: ON' : 'Enable Webcam Steering'}
+                  </button>
+                  <button onClick={onOpenCvCalibration} style={btnStyle(false)}>
+                    Calibrate & Tune CV Wheel
+                  </button>
+                  <button
+                    onClick={() => {
+                      cvBridge.updateSettings({
+                        filterPreset:
+                          cvBridge.settings.filterPreset === 'balanced'
+                            ? 'smooth'
+                            : cvBridge.settings.filterPreset === 'smooth'
+                              ? 'unfiltered'
+                              : 'balanced',
+                      });
+                      bumpCvUi((n) => n + 1);
+                    }}
+                    style={btnStyle(cvBridge.settings.filterPreset !== 'unfiltered')}
+                  >
+                    Filter: {cvBridge.settings.filterPreset.toUpperCase()}
+                  </button>
+                  <button
+                    onClick={() => {
+                      cvBridge.updateSettings({
+                        classifierMode: cvBridge.settings.classifierMode === 'mlp' ? 'rule' : 'mlp',
+                      });
+                      bumpCvUi((n) => n + 1);
+                    }}
+                    style={btnStyle(cvBridge.settings.classifierMode === 'mlp')}
+                  >
+                    Classifier: {cvBridge.settings.classifierMode.toUpperCase()}
+                  </button>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 6, fontSize: 11 }}>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    Lighting Condition
+                    <select
+                      value={cvBridge.recorder.getMeta().lighting}
+                      onChange={(e) => {
+                        cvBridge.recorder.setMeta({ lighting: e.target.value as LightingCondition });
+                        bumpCvUi((n) => n + 1);
+                      }}
+                      style={{ background: '#0f172a', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.3)', borderRadius: 6, padding: '4px 6px' }}
+                    >
+                      <option value="daylight">Daylight</option>
+                      <option value="indoor_warm">Indoor Warm</option>
+                      <option value="low_light">Low Light</option>
+                      <option value="backlit">Backlit</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    Hand Size
+                    <select
+                      value={cvBridge.recorder.getMeta().handSize}
+                      onChange={(e) => {
+                        cvBridge.recorder.setMeta({ handSize: e.target.value as HandSizeTag });
+                        bumpCvUi((n) => n + 1);
+                      }}
+                      style={{ background: '#0f172a', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.3)', borderRadius: 6, padding: '4px 6px' }}
+                    >
+                      <option value="small">Small</option>
+                      <option value="medium">Medium</option>
+                      <option value="large">Large</option>
+                    </select>
+                  </label>
+                  <label style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    Camera Height
+                    <select
+                      value={cvBridge.recorder.getMeta().cameraHeight}
+                      onChange={(e) => {
+                        cvBridge.recorder.setMeta({ cameraHeight: e.target.value as CameraHeightTag });
+                        bumpCvUi((n) => n + 1);
+                      }}
+                      style={{ background: '#0f172a', color: '#f8fafc', border: '1px solid rgba(148,163,184,0.3)', borderRadius: 6, padding: '4px 6px' }}
+                    >
+                      <option value="eye_level">Eye Level</option>
+                      <option value="low_laptop">Low Laptop</option>
+                      <option value="high_desk">High Desk</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                  <button
+                    onClick={() => cvBridge.recorder.downloadJsonl()}
+                    disabled={cvBridge.recorder.getCounts().total === 0}
+                    style={btnStyle(false, cvBridge.recorder.getCounts().total === 0)}
+                  >
+                    Export Dataset JSONL ({cvBridge.recorder.getCounts().total})
+                  </button>
+                  <button
+                    onClick={() => cvBridge.metrics.downloadCsv()}
+                    disabled={cvBridge.metrics.getSummary().sampleCount === 0}
+                    style={btnStyle(false, cvBridge.metrics.getSummary().sampleCount === 0)}
+                  >
+                    Export Ablation CSV ({cvBridge.metrics.getSummary().sampleCount})
+                  </button>
+                  <label style={{ ...btnStyle(false), cursor: 'pointer' }}>
+                    Load Trained MLP JSON
+                    <input
+                      type="file"
+                      accept=".json"
+                      style={{ display: 'none' }}
+                      onChange={async (e) => {
+                        const f = e.target.files?.[0];
+                        if (!f) return;
+                        try {
+                          const parsed = JSON.parse(await f.text()) as ExportedMlpWeights;
+                          cvBridge.loadCustomMlpWeights(parsed);
+                          setCvWeightMsg(`Loaded Colab MLP (${parsed.architecture.join('-')})`);
+                        } catch {
+                          setCvWeightMsg('Invalid MLP weights JSON');
+                        }
+                      }}
+                    />
+                  </label>
+                  {cvWeightMsg && (
+                    <span className="mono" style={{ fontSize: 10.5, color: '#4ade80' }}>
+                      {cvWeightMsg}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           )}

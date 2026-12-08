@@ -117,6 +117,7 @@ export interface ClientInputMsg {
   steer: number;
   shiftUp: boolean;
   shiftDown: boolean;
+  nitro?: boolean;
   redundant?: Array<{
     seq: number;
     throttle: number;
@@ -124,6 +125,7 @@ export interface ClientInputMsg {
     steer: number;
     shiftUp: boolean;
     shiftDown: boolean;
+    nitro?: boolean;
   }>;
 }
 
@@ -204,6 +206,7 @@ export function sanitizeKartInput(raw: Partial<KartInput>): KartInput {
     steer: clamp(Number.isFinite(raw.steer) ? Number(raw.steer) : 0, -1, 1),
     shiftUp: Boolean(raw.shiftUp),
     shiftDown: Boolean(raw.shiftDown),
+    nitro: Boolean(raw.nitro),
   };
 }
 

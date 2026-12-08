@@ -1,10 +1,12 @@
 import { clamp, moveTowards, type KartInput } from '@apex/shared';
 import type { TouchInputState } from '../ui/TouchControls.js';
+import { controls } from './controls.js';
 
 export interface InputActions {
   toggleTelemetry: boolean;
   resetKart: boolean;
   cycleCamera: boolean;
+  horn: boolean;
 }
 
 export class InputController {
@@ -12,12 +14,14 @@ export class InputController {
   private throttle = 0;
   private brake = 0;
   private steer = 0;
+  private gestureSteer = 0;
   private steerSensitivity = 1.0;
   private steerDeadzone = 0.04;
   private pendingActions: InputActions = {
     toggleTelemetry: false,
     resetKart: false,
     cycleCamera: false,
+    horn: false,
   };
 
   public setCalibration(sensitivity: number, deadzone: number): void {
@@ -46,6 +50,8 @@ export class InputController {
       this.pendingActions.resetKart = true;
     } else if (e.code === 'KeyV') {
       this.pendingActions.cycleCamera = true;
+    } else if (e.code === 'KeyH') {
+      this.pendingActions.horn = true;
     }
   };
 
@@ -70,10 +76,18 @@ export class InputController {
   }
 
   public consumeActions(): InputActions {
-    const out = { ...this.pendingActions };
+    const out: InputActions = {
+      toggleTelemetry: this.pendingActions.toggleTelemetry,
+      resetKart: this.pendingActions.resetKart || controls.reset,
+      cycleCamera: this.pendingActions.cycleCamera,
+      horn: this.pendingActions.horn || controls.horn,
+    };
     this.pendingActions.toggleTelemetry = false;
     this.pendingActions.resetKart = false;
     this.pendingActions.cycleCamera = false;
+    this.pendingActions.horn = false;
+    controls.reset = false;
+    controls.horn = false;
     return out;
   }
 
@@ -87,7 +101,7 @@ export class InputController {
   }
 
   public getLookYawRad(): number {
-    let look = 0;
+    let look = controls.cvActive && controls.faceDetected ? controls.lookYawRad : 0;
     if (this.keys.has('KeyZ')) look += 0.85;
     if (this.keys.has('KeyX')) look -= 0.85;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
@@ -109,6 +123,22 @@ export class InputController {
     const right =
       this.keys.has('KeyD') || this.keys.has('ArrowRight') || (touch?.steer ?? 0) > 0.2 ? 1 : 0;
     const rawSteer = right - left;
+    const keyNitro = this.keys.has('Space');
+
+    const keyOrTouchActive =
+      this.keys.has('KeyW') ||
+      this.keys.has('ArrowUp') ||
+      this.keys.has('KeyS') ||
+      this.keys.has('ArrowDown') ||
+      this.keys.has('KeyA') ||
+      this.keys.has('ArrowLeft') ||
+      this.keys.has('KeyD') ||
+      this.keys.has('ArrowRight') ||
+      keyNitro ||
+      Boolean(
+        touch &&
+          (touch.throttle > 0.2 || touch.brake > 0.2 || Math.abs(touch.steer) > 0.1)
+      );
 
     // Smooth analog ramping for keyboard/touch so throttle/brake/steer feel natural
     this.throttle = moveTowards(this.throttle, keyThrottle, (keyThrottle > this.throttle ? 6.5 : 10) * dt);
@@ -123,7 +153,8 @@ export class InputController {
 
     let outThrottle = this.throttle;
     let outBrake = this.brake;
-    let outSteer = this.steer;
+    let outSteer = this.steer * (rawSteer !== 0 ? clamp(this.steerSensitivity, 0.75, 1.25) : 1);
+    let nitro = keyNitro;
     let shiftUp =
       this.keys.has('ShiftLeft') ||
       this.keys.has('ShiftRight') ||
@@ -136,6 +167,7 @@ export class InputController {
       Boolean(touch?.shiftDown);
 
     // Merge connected Gamepad / Steering wheel if active
+    let padActive = false;
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const pad of pads) {
       if (!pad) continue;
@@ -145,22 +177,47 @@ export class InputController {
         mag > this.steerDeadzone
           ? Math.sign(rawAx) * clamp(((mag - this.steerDeadzone) / (1 - this.steerDeadzone)) * this.steerSensitivity, 0, 1)
           : 0;
-      if (Math.abs(ax0) > Math.abs(outSteer)) outSteer = clamp(ax0, -1, 1);
       const rt = pad.buttons[7]?.value ?? 0;
       const lt = pad.buttons[6]?.value ?? 0;
+      if (Math.abs(ax0) > 0.02 || rt > 0.05 || lt > 0.05 || pad.buttons[0]?.pressed) {
+        padActive = true;
+      }
+      if (Math.abs(ax0) > Math.abs(outSteer)) outSteer = clamp(ax0, -1, 1);
       if (rt > outThrottle) outThrottle = rt;
       if (lt > outBrake) outBrake = lt;
+      if (pad.buttons[0]?.pressed) nitro = true;
       if (pad.buttons[5]?.pressed) shiftUp = true;
       if (pad.buttons[4]?.pressed) shiftDown = true;
       break;
     }
 
+    // Gesture fallback blend: always yields immediately to active keyboard/touch/gamepad input
+    if (controls.cvActive && !keyOrTouchActive && !padActive) {
+      const smoothAlpha = 1 - Math.exp(-18 * dt);
+      this.gestureSteer += (controls.steer - this.gestureSteer) * smoothAlpha;
+      outSteer = clamp(this.gestureSteer * clamp(this.steerSensitivity, 0.75, 1.35), -1, 1);
+      outThrottle = Math.max(outThrottle, controls.throttle);
+      outBrake = Math.max(outBrake, controls.brake);
+      nitro = nitro || controls.nitro;
+      controls.source = 'gesture';
+    } else if (padActive) {
+      this.gestureSteer = outSteer;
+      controls.source = 'gamepad';
+    } else if (touch && (touch.throttle > 0.2 || touch.brake > 0.2 || Math.abs(touch.steer) > 0.1)) {
+      this.gestureSteer = outSteer;
+      controls.source = 'touch';
+    } else {
+      this.gestureSteer = outSteer;
+      controls.source = 'keyboard';
+    }
+
     return {
       throttle: clamp(outThrottle, 0, 1),
       brake: clamp(outBrake, 0, 1),
-      steer: clamp(outSteer * (rawSteer !== 0 ? clamp(this.steerSensitivity, 0.75, 1.25) : 1), -1, 1),
+      steer: clamp(outSteer, -1, 1),
       shiftUp,
       shiftDown,
+      nitro,
     };
   }
 }

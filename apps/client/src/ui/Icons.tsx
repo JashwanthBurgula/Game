@@ -134,3 +134,12 @@ export const IconSliders: React.FC<IconProps> = ({ size = 16, color = 'currentCo
     <line x1="17" y1="16" x2="23" y2="16" />
   </svg>
 );
+
+export const IconWebcam: React.FC<IconProps> = ({ size = 16, color = 'currentColor' }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="10" r="6" />
+    <circle cx="12" cy="10" r="2.2" />
+    <path d="M8 20h8" />
+    <path d="M12 16v4" />
+  </svg>
+);

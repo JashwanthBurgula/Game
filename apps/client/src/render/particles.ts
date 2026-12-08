@@ -114,6 +114,24 @@ export class KartParticleSystem {
       }
     }
 
+    if (tel.nitroActive) {
+      this.tmpWorldW.set(0, 0.22, 0.72).applyQuaternion(kartQuat).add(kartPos);
+      this.tmpUpVel.set(
+        (Math.random() - 0.5) * 0.7,
+        0.15 + Math.random() * 0.35,
+        1.8 + Math.random() * 1.4
+      ).applyQuaternion(kartQuat);
+      this.emit(
+        this.tmpWorldW,
+        this.tmpUpVel,
+        Math.random() > 0.35 ? '#38bdf8' : '#a855f7',
+        0.24,
+        0.55,
+        1.5
+      );
+      emitted = true;
+    }
+
     if (!emitted && !this.hadActiveLastFrame) {
       return;
     }
