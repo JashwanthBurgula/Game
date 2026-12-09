@@ -90,6 +90,7 @@ export interface ClientJoinMsg {
   initialSettings?: Partial<RoomSettings>;
   name: string;
   kartId: KartClassId;
+  clientUid?: string;
   sessionToken?: string;
   lobbyMode?: boolean;
   netemRttMs?: number;

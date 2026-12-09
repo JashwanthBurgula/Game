@@ -25,11 +25,21 @@ import {
   type ServerToClientMsg,
   type TrackId,
 } from '@apex/shared';
+import { MQTT_RELAY_BROKERS, WssMqttClient, roomRelayTopics } from './wssRelay.js';
+
+export type RoomTransportKind = 'bc' | 'webrtc' | 'relay';
+
+const TRANSPORT_RANK: Record<RoomTransportKind, number> = {
+  relay: 1,
+  webrtc: 2,
+  bc: 3,
+};
 
 const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun3.l.google.com:19302' },
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
@@ -44,6 +54,7 @@ const ZERO_INPUT: KartInput = {
 
 interface HostPlayerSlot {
   id: string;
+  guestUid: string;
   sessionToken: string;
   name: string;
   kartId: KartClassId;
@@ -51,7 +62,10 @@ interface HostPlayerSlot {
   connected: boolean;
   slotIndex: number;
   isLocalHost: boolean;
+  transport: RoomTransportKind;
+  relayBrokerUrl?: string;
   conn: DataConnection | null;
+  sendFn?: (msg: ServerToClientMsg) => void;
   onLocalMsg?: (msg: ServerToClientMsg) => void;
   latestInput: KartInput;
   lastSeq: number;
@@ -65,17 +79,24 @@ export function roomPeerId(roomId: string): string {
   return `apexkart-rm-${roomId.trim().toUpperCase()}`;
 }
 
+export function roomBroadcastChannelName(roomId: string): string {
+  return `apexkart-bc-${roomId.trim().toUpperCase()}`;
+}
+
 export function getPeerIceConfig(): { iceServers: RTCIceServer[] } {
   return { iceServers: ICE_SERVERS };
 }
 
 /**
- * Host-authoritative WebRTC P2P multiplayer room engine running the exact @apex/shared
- * Rapier + Pacejka simulation at 60 Hz (2x 120 Hz substeps) for up to 5 human players.
+ * Host-authoritative multiplayer room engine running @apex/shared Rapier + Pacejka at 60 Hz.
+ * Simultaneously listens on Same-Browser BroadcastChannel, PeerJS WebRTC P2P, and WSS MQTT Relay
+ * so friends connect reliably across same-tab, Wi-Fi, and strict mobile/CGNAT networks.
  */
 export class HostRoomEngine {
   public readonly roomId: string;
   private peer: Peer | null = null;
+  private bc: BroadcastChannel | null = null;
+  private relayClients: WssMqttClient[] = [];
   private world: KartWorld | null = null;
   private settings: RoomSettings;
   private phase: 'lobby' | 'countdown' | 'racing' | 'results' = 'lobby';
@@ -89,6 +110,7 @@ export class HostRoomEngine {
   private readonly players = new Map<string, HostPlayerSlot>();
   private readonly trimeshes = new Map<TrackId, { vertices: Float32Array; indices: Uint32Array }>();
   private loopTimer: number | null = null;
+  private tickWorker: Worker | null = null;
   private disposed = false;
 
   constructor(roomId: string, initial?: Partial<RoomSettings>) {
@@ -116,47 +138,125 @@ export class HostRoomEngine {
     if (this.disposed) return;
 
     this.world = this.buildWorld(this.settings);
+    this.addLocalHostPlayer(hostJoin, onHostMsg);
 
-    // Open signaling peer with deterministic Room ID so friends connect directly to this Host
-    await new Promise<void>((resolve, reject) => {
+    // 1. Same-browser instant channel (<1ms)
+    this.setupBroadcastChannel();
+    // 2. Port-443/8884/8084 WSS MQTT Relay (bypass CGNAT / blocked UDP / background throttling)
+    this.setupWssRelays();
+    // 3. Direct WebRTC P2P via PeerJS (with auto-reconnect keepalive)
+    this.setupPeerJs();
+
+    this.startSimLoop();
+  }
+
+  private setupBroadcastChannel(): void {
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+      const bc = new BroadcastChannel(roomBroadcastChannelName(this.roomId));
+      this.bc = bc;
+      bc.onmessage = (ev) => {
+        const env = ev.data as { clientUid?: string; leave?: boolean; msg?: ClientToServerMsg } | null;
+        if (!env || !env.clientUid) return;
+        const cid = env.clientUid;
+        if (env.leave) {
+          this.handleGuestDisconnect(cid, 'bc');
+          return;
+        }
+        if (!env.msg) return;
+        this.handleIncomingGuestMsg(
+          'bc',
+          cid,
+          env.msg,
+          (reply) => {
+            try {
+              bc.postMessage({ targetUid: cid, msg: reply });
+            } catch {
+              // ignore closed channel
+            }
+          }
+        );
+      };
+    } catch {
+      // ignore if BroadcastChannel unavailable
+    }
+  }
+
+  private setupWssRelays(): void {
+    const topics = roomRelayTopics(this.roomId);
+    for (const brokerUrl of MQTT_RELAY_BROKERS) {
+      const client = new WssMqttClient(
+        brokerUrl,
+        `ak_h_${this.roomId}_${Math.random().toString(36).slice(2, 8)}`
+      );
+      client.subscribe(topics.c2hWildcard);
+      client.onMessage((topic, payloadStr) => {
+        if (this.disposed) return;
+        const parts = topic.split('/');
+        const clientUid = parts[parts.length - 1] || '';
+        if (!clientUid) return;
+        let parsed: { leave?: boolean; msg?: ClientToServerMsg } | ClientToServerMsg;
+        try {
+          parsed = JSON.parse(payloadStr) as { leave?: boolean; msg?: ClientToServerMsg } | ClientToServerMsg;
+        } catch {
+          return;
+        }
+        if (typeof parsed === 'object' && parsed && 'leave' in parsed && parsed.leave) {
+          this.handleGuestDisconnect(clientUid, 'relay');
+          return;
+        }
+        const rawMsg =
+          typeof parsed === 'object' && parsed && 'msg' in parsed && parsed.msg
+            ? parsed.msg
+            : (parsed as ClientToServerMsg);
+        this.handleIncomingGuestMsg(
+          'relay',
+          clientUid,
+          rawMsg,
+          (reply) => {
+            client.publish(topics.h2c(clientUid), reply);
+          },
+          undefined,
+          brokerUrl
+        );
+      });
+      client.connect();
+      this.relayClients.push(client);
+    }
+  }
+
+  private setupPeerJs(): void {
+    try {
       const peer = new Peer(roomPeerId(this.roomId), {
         debug: 0,
         config: getPeerIceConfig(),
       });
       this.peer = peer;
-      let settled = false;
-      const timer = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          reject(new Error('Timed out registering multiplayer room ID.'));
-        }
-      }, 10000);
 
-      peer.on('open', () => {
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          resolve();
+      peer.on('disconnected', () => {
+        if (!this.disposed && !peer.destroyed) {
+          window.setTimeout(() => {
+            if (!this.disposed && !peer.destroyed && peer.disconnected) {
+              try {
+                peer.reconnect();
+              } catch {
+                // ignore
+              }
+            }
+          }, 800);
         }
       });
 
-      peer.on('error', (err) => {
-        if (!settled) {
-          settled = true;
-          window.clearTimeout(timer);
-          reject(new Error(err?.message || `Peer error: ${String((err as { type?: string })?.type)}`));
-        }
+      peer.on('error', () => {
+        // Non-fatal: BroadcastChannel & WSS Relay still keep the room reachable
       });
 
       peer.on('connection', (conn) => {
-        this.bindGuestConnection(conn);
+        this.bindGuestWebRtcConnection(conn);
       });
-    });
-
-    if (this.disposed) return;
-
-    this.addLocalHostPlayer(hostJoin, onHostMsg);
-    this.startSimLoop();
+    } catch {
+      // Non-fatal fallback
+    }
   }
 
   private buildWorld(settings: RoomSettings): KartWorld {
@@ -211,6 +311,7 @@ export class HostRoomEngine {
 
     const slot: HostPlayerSlot = {
       id,
+      guestUid: 'host',
       sessionToken: crypto.randomUUID(),
       name: (msg.name || 'Host').trim().slice(0, 18),
       kartId,
@@ -218,6 +319,7 @@ export class HostRoomEngine {
       connected: true,
       slotIndex: 0,
       isLocalHost: true,
+      transport: 'bc',
       conn: null,
       onLocalMsg: onHostMsg,
       latestInput: { ...ZERO_INPUT },
@@ -248,9 +350,8 @@ export class HostRoomEngine {
     this.broadcastRoomState();
   }
 
-  private bindGuestConnection(conn: DataConnection): void {
-    let boundPlayer: HostPlayerSlot | null = null;
-
+  private bindGuestWebRtcConnection(conn: DataConnection): void {
+    let guestUid = `rtc_${conn.peer}`;
     conn.on('data', (raw) => {
       let msg: ClientToServerMsg;
       try {
@@ -258,121 +359,101 @@ export class HostRoomEngine {
       } catch {
         return;
       }
+      if (msg.type === 'join' && msg.clientUid) {
+        guestUid = msg.clientUid;
+      }
+      this.handleIncomingGuestMsg(
+        'webrtc',
+        guestUid,
+        msg,
+        (reply) => {
+          if (conn.open) conn.send(reply);
+        },
+        conn
+      );
+    });
 
-      if (msg.type === 'ping') {
-        this.sendToConn(conn, {
-          type: 'pong',
-          clientTimeMs: msg.clientTimeMs,
-          serverTimeMs: Date.now(),
+    conn.on('close', () => {
+      this.handleGuestDisconnect(guestUid, 'webrtc');
+    });
+  }
+
+  private findPlayerByGuest(guestUid: string, sessionToken?: string): HostPlayerSlot | undefined {
+    for (const p of this.players.values()) {
+      if (p.isLocalHost) continue;
+      if (guestUid && p.guestUid === guestUid) return p;
+      if (sessionToken && p.sessionToken === sessionToken) return p;
+    }
+    return undefined;
+  }
+
+  private handleGuestDisconnect(guestUid: string, transport: RoomTransportKind): void {
+    const player = this.findPlayerByGuest(guestUid);
+    if (!player || player.transport !== transport) return;
+    if (this.phase === 'lobby') {
+      this.players.delete(player.id);
+      this.world?.removeKart(player.id);
+    } else {
+      player.connected = false;
+      player.conn = null;
+      player.sendFn = undefined;
+    }
+    this.broadcastRoomState();
+  }
+
+  private handleIncomingGuestMsg(
+    transport: RoomTransportKind,
+    guestUid: string,
+    msg: ClientToServerMsg,
+    sendFn: (reply: ServerToClientMsg) => void,
+    conn?: DataConnection,
+    relayBrokerUrl?: string
+  ): void {
+    if (msg.type === 'ping') {
+      sendFn({
+        type: 'pong',
+        clientTimeMs: msg.clientTimeMs,
+        serverTimeMs: Date.now(),
+      });
+      return;
+    }
+
+    if (msg.type === 'join') {
+      if (msg.protocolVersion !== PROTOCOL_VERSION || msg.physicsVersion !== PHYSICS_VERSION) {
+        sendFn({
+          type: 'error',
+          code: 'VERSION_MISMATCH',
+          message: 'Game version mismatch — refresh page to match host.',
         });
+        conn?.close();
         return;
       }
 
-      if (msg.type === 'join') {
-        if (msg.protocolVersion !== PROTOCOL_VERSION || msg.physicsVersion !== PHYSICS_VERSION) {
-          this.sendToConn(conn, {
-            type: 'error',
-            code: 'VERSION_MISMATCH',
-            message: 'Game version mismatch — refresh page to match host.',
-          });
-          conn.close();
-          return;
+      const uid = msg.clientUid || guestUid;
+      const existing = this.findPlayerByGuest(uid, msg.sessionToken);
+      if (existing) {
+        if (TRANSPORT_RANK[transport] >= TRANSPORT_RANK[existing.transport]) {
+          existing.transport = transport;
+          existing.sendFn = sendFn;
+          existing.conn = conn ?? existing.conn;
+          existing.relayBrokerUrl = relayBrokerUrl;
         }
-
-        // Handle reconnect via sessionToken
-        if (msg.sessionToken) {
-          for (const existing of this.players.values()) {
-            if (existing.sessionToken === msg.sessionToken && !existing.isLocalHost) {
-              existing.conn = conn;
-              existing.connected = true;
-              boundPlayer = existing;
-              const pose = this.world?.getKartPose(existing.id);
-              const fallback = this.getSpawnPose(this.settings.trackId, existing.kartId, existing.slotIndex);
-              this.sendToConn(conn, {
-                type: 'welcome',
-                protocolVersion: PROTOCOL_VERSION,
-                physicsVersion: PHYSICS_VERSION,
-                playerId: existing.id,
-                sessionToken: existing.sessionToken,
-                roomId: this.roomId,
-                trackId: this.settings.trackId,
-                serverTick: this.serverTick,
-                kartId: existing.kartId,
-                spawnPos: pose?.pos ?? fallback.pos,
-                spawnYawRad: fallback.yawRad,
-                isHost: false,
-                phase: this.phase,
-                settings: { ...this.settings },
-              });
-              this.broadcastRoomState();
-              return;
-            }
-          }
-        }
-
-        if (this.players.size >= MAX_ROOM_PLAYERS) {
-          this.sendToConn(conn, {
-            type: 'error',
-            code: 'ROOM_FULL',
-            message: `Room is full (max ${MAX_ROOM_PLAYERS} players).`,
-          });
-          conn.close();
-          return;
-        }
-
-        if (this.phase !== 'lobby') {
-          this.sendToConn(conn, {
-            type: 'error',
-            code: 'RACE_IN_PROGRESS',
-            message: 'Race already in progress — wait for host to return to lobby.',
-          });
-          conn.close();
-          return;
-        }
-
-        const slotIdx = this.findFreeSlotIndex();
-        const playerId = `p${this.nextPlayerNum++}`;
-        const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'rookie-rental';
-        const spawn = this.getSpawnPose(this.settings.trackId, kartId, slotIdx);
-        this.world?.addKart({ id: playerId, kartId, pos: spawn.pos, yawRad: spawn.yawRad });
-
-        const track =
-          this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
-        const timer = track ? new RaceLapTimer(track) : null;
-        if (timer) timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
-
-        const guest: HostPlayerSlot = {
-          id: playerId,
-          sessionToken: crypto.randomUUID(),
-          name: (msg.name || `Driver ${slotIdx + 1}`).trim().slice(0, 18),
-          kartId,
-          ready: false,
-          connected: true,
-          slotIndex: slotIdx,
-          isLocalHost: false,
-          conn,
-          latestInput: { ...ZERO_INPUT },
-          lastSeq: 0,
-          inputQueue: new Map(),
-          timer,
-          finished: false,
-          finishTimeMs: null,
-        };
-        this.players.set(playerId, guest);
-        boundPlayer = guest;
-
-        this.sendToConn(conn, {
+        existing.connected = true;
+        existing.guestUid = uid;
+        const pose = this.world?.getKartPose(existing.id);
+        const fallback = this.getSpawnPose(this.settings.trackId, existing.kartId, existing.slotIndex);
+        sendFn({
           type: 'welcome',
           protocolVersion: PROTOCOL_VERSION,
           physicsVersion: PHYSICS_VERSION,
-          playerId,
-          sessionToken: guest.sessionToken,
+          playerId: existing.id,
+          sessionToken: existing.sessionToken,
           roomId: this.roomId,
           trackId: this.settings.trackId,
           serverTick: this.serverTick,
-          kartId,
-          spawnPos: spawn.pos,
-          spawnYawRad: spawn.yawRad,
+          kartId: existing.kartId,
+          spawnPos: pose?.pos ?? fallback.pos,
+          spawnYawRad: fallback.yawRad,
           isHost: false,
           phase: this.phase,
           settings: { ...this.settings },
@@ -381,21 +462,83 @@ export class HostRoomEngine {
         return;
       }
 
-      if (!boundPlayer) return;
-      this.handlePlayerMessage(boundPlayer, msg);
-    });
-
-    conn.on('close', () => {
-      if (!boundPlayer) return;
-      if (this.phase === 'lobby') {
-        this.players.delete(boundPlayer.id);
-        this.world?.removeKart(boundPlayer.id);
-      } else {
-        boundPlayer.connected = false;
-        boundPlayer.conn = null;
+      if (this.players.size >= MAX_ROOM_PLAYERS) {
+        sendFn({
+          type: 'error',
+          code: 'ROOM_FULL',
+          message: `Room is full (max ${MAX_ROOM_PLAYERS} players).`,
+        });
+        conn?.close();
+        return;
       }
+
+      if (this.phase !== 'lobby') {
+        sendFn({
+          type: 'error',
+          code: 'RACE_IN_PROGRESS',
+          message: 'Race already in progress — wait for host to return to lobby.',
+        });
+        conn?.close();
+        return;
+      }
+
+      const slotIdx = this.findFreeSlotIndex();
+      const playerId = `p${this.nextPlayerNum++}`;
+      const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'rookie-rental';
+      const spawn = this.getSpawnPose(this.settings.trackId, kartId, slotIdx);
+      this.world?.addKart({ id: playerId, kartId, pos: spawn.pos, yawRad: spawn.yawRad });
+
+      const track =
+        this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
+      const timer = track ? new RaceLapTimer(track) : null;
+      if (timer) timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
+
+      const guest: HostPlayerSlot = {
+        id: playerId,
+        guestUid: uid,
+        sessionToken: crypto.randomUUID(),
+        name: (msg.name || `Driver ${slotIdx + 1}`).trim().slice(0, 18),
+        kartId,
+        ready: false,
+        connected: true,
+        slotIndex: slotIdx,
+        isLocalHost: false,
+        transport,
+        relayBrokerUrl,
+        conn: conn ?? null,
+        sendFn,
+        latestInput: { ...ZERO_INPUT },
+        lastSeq: 0,
+        inputQueue: new Map(),
+        timer,
+        finished: false,
+        finishTimeMs: null,
+      };
+      this.players.set(playerId, guest);
+
+      sendFn({
+        type: 'welcome',
+        protocolVersion: PROTOCOL_VERSION,
+        physicsVersion: PHYSICS_VERSION,
+        playerId,
+        sessionToken: guest.sessionToken,
+        roomId: this.roomId,
+        trackId: this.settings.trackId,
+        serverTick: this.serverTick,
+        kartId,
+        spawnPos: spawn.pos,
+        spawnYawRad: spawn.yawRad,
+        isHost: false,
+        phase: this.phase,
+        settings: { ...this.settings },
+      });
       this.broadcastRoomState();
-    });
+      return;
+    }
+
+    const player = this.findPlayerByGuest(guestUid);
+    if (!player) return;
+    this.handlePlayerMessage(player, msg);
   }
 
   private findFreeSlotIndex(): number {
@@ -539,7 +682,7 @@ export class HostRoomEngine {
     let lastTime = performance.now();
     let accum = 0;
 
-    this.loopTimer = window.setInterval(() => {
+    const stepTick = () => {
       if (this.disposed || !this.world) return;
       const now = performance.now();
       accum = Math.min(accum + (now - lastTime), 80);
@@ -642,7 +785,16 @@ export class HostRoomEngine {
           this.broadcastSnapshot(wallMs, ackSeqs);
         }
       }
-    }, 8);
+    };
+
+    try {
+      const worker = new Worker(new URL('./hostTickWorker.ts', import.meta.url), { type: 'module' });
+      this.tickWorker = worker;
+      worker.onmessage = stepTick;
+      worker.postMessage({ cmd: 'start', intervalMs: 12 });
+    } catch {
+      this.loopTimer = window.setInterval(stepTick, 8);
+    }
   }
 
   private broadcastSnapshot(wallMs: number, ackSeqs: Record<string, number>): void {
@@ -662,8 +814,24 @@ export class HostRoomEngine {
       ackSeqs,
       karts,
     };
+
+    const topics = roomRelayTopics(this.roomId);
+    const activeRelayBrokers = new Set<string>();
     for (const p of this.players.values()) {
-      this.sendToPlayer(p, msg);
+      if (p.isLocalHost) {
+        p.onLocalMsg?.(msg);
+      } else if (p.transport === 'relay') {
+        if (p.relayBrokerUrl) activeRelayBrokers.add(p.relayBrokerUrl);
+      } else {
+        p.sendFn?.(msg);
+      }
+    }
+    if (activeRelayBrokers.size > 0) {
+      for (const rc of this.relayClients) {
+        if (activeRelayBrokers.has(rc.brokerUrl)) {
+          rc.publish(topics.bcast, msg);
+        }
+      }
     }
   }
 
@@ -690,27 +858,45 @@ export class HostRoomEngine {
       players,
       results: this.results,
     };
+    const topics = roomRelayTopics(this.roomId);
+    const activeRelayBrokers = new Set<string>();
     for (const p of this.players.values()) {
-      this.sendToPlayer(p, msg);
+      if (p.isLocalHost) {
+        p.onLocalMsg?.(msg);
+      } else if (p.transport === 'relay') {
+        if (p.relayBrokerUrl) activeRelayBrokers.add(p.relayBrokerUrl);
+      } else {
+        p.sendFn?.(msg);
+      }
+    }
+    if (activeRelayBrokers.size > 0) {
+      for (const rc of this.relayClients) {
+        if (activeRelayBrokers.has(rc.brokerUrl)) {
+          rc.publish(topics.bcast, msg);
+        }
+      }
     }
   }
 
   private sendToPlayer(player: HostPlayerSlot, msg: ServerToClientMsg): void {
     if (player.isLocalHost) {
       player.onLocalMsg?.(msg);
-    } else if (player.conn && player.conn.open) {
-      player.conn.send(msg);
-    }
-  }
-
-  private sendToConn(conn: DataConnection, msg: ServerToClientMsg): void {
-    if (conn.open) {
-      conn.send(msg);
+    } else {
+      player.sendFn?.(msg);
     }
   }
 
   public dispose(): void {
     this.disposed = true;
+    if (this.tickWorker) {
+      try {
+        this.tickWorker.postMessage({ cmd: 'stop' });
+        this.tickWorker.terminate();
+      } catch {
+        // ignore
+      }
+      this.tickWorker = null;
+    }
     if (this.loopTimer !== null) {
       clearInterval(this.loopTimer);
       this.loopTimer = null;
@@ -719,6 +905,16 @@ export class HostRoomEngine {
       p.conn?.close();
     }
     this.players.clear();
+    try {
+      this.bc?.close();
+    } catch {
+      // ignore
+    }
+    this.bc = null;
+    for (const rc of this.relayClients) {
+      rc.close();
+    }
+    this.relayClients = [];
     this.peer?.destroy();
     this.peer = null;
   }

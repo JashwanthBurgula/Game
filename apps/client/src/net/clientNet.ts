@@ -15,7 +15,14 @@ import {
   type ServerWelcomeMsg,
   type UnpackedKartState,
 } from '@apex/shared';
-import { HostRoomEngine, getPeerIceConfig, roomPeerId } from './hostRoom.js';
+import {
+  HostRoomEngine,
+  getPeerIceConfig,
+  roomBroadcastChannelName,
+  roomPeerId,
+  type RoomTransportKind,
+} from './hostRoom.js';
+import { MQTT_RELAY_BROKERS, WssMqttClient, roomRelayTopics } from './wssRelay.js';
 
 export interface NetStats {
   connected: boolean;
@@ -30,8 +37,16 @@ export class GameNetClient {
   private ws: WebSocket | null = null;
   private peer: Peer | null = null;
   private peerConn: DataConnection | null = null;
+  private bc: BroadcastChannel | null = null;
+  private relayClients: WssMqttClient[] = [];
+  private activeRelayClient: WssMqttClient | null = null;
+  private activeRelayC2HTopic = '';
+  private guestUid = '';
+  private activeTransport: RoomTransportKind | 'ws' | null = null;
   private hostRoom: HostRoomEngine | null = null;
   private pingTimer: number | null = null;
+  private connectTimers: number[] = [];
+  private connectSeq = 0;
 
   public readonly interpolator = new RemoteKartInterpolator();
   public welcome: ServerWelcomeMsg | null = null;
@@ -74,6 +89,7 @@ export class GameNetClient {
     onError?: (errMsg: string) => void;
   }): void {
     this.disconnect();
+    const attempt = ++this.connectSeq;
     this.stats.lastError = null;
     this.onWelcomeCb = opts.onWelcome;
     this.onRoomStateCb = opts.onRoomState;
@@ -82,6 +98,8 @@ export class GameNetClient {
     this.onErrorCb = opts.onError;
 
     const cleanRoomId = opts.roomId.trim().toUpperCase();
+    const uid = `g_${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+    this.guestUid = uid;
     const savedToken =
       cleanRoomId && typeof sessionStorage !== 'undefined'
         ? (sessionStorage.getItem(this.getTokenStorageKey(cleanRoomId)) ?? undefined)
@@ -97,32 +115,40 @@ export class GameNetClient {
       initialSettings: opts.initialSettings,
       name: opts.name,
       kartId: opts.kartId,
+      clientUid: uid,
       sessionToken: savedToken,
       lobbyMode: opts.lobbyMode ?? false,
       netemRttMs: opts.netemRttMs ?? 0,
       netemLossPct: opts.netemLossPct ?? 0,
     };
 
-    // Use WebSocket only when an explicit dedicated WS server URL is provided
     if (opts.url) {
+      this.activeTransport = 'ws';
       this.connectWebSocket(opts.url, joinMsg);
       return;
     }
 
-    // Default P2P WebRTC Host-Authoritative Star (works identically across internet & Vercel with zero room splitting)
     if (joinMsg.intent === 'create') {
-      void this.connectAsP2pHost(joinMsg);
+      void this.connectAsP2pHost(joinMsg, attempt);
     } else {
-      this.connectAsP2pGuest(joinMsg);
+      this.connectAsHybridGuest(joinMsg, attempt);
     }
   }
 
-  private async connectAsP2pHost(joinMsg: ClientToServerMsg & { type: 'join' }): Promise<void> {
+  private async connectAsP2pHost(
+    joinMsg: ClientToServerMsg & { type: 'join' },
+    attempt: number
+  ): Promise<void> {
     const room = new HostRoomEngine(joinMsg.roomId || 'GP0001', joinMsg.initialSettings);
     this.hostRoom = room;
     try {
-      await room.start(joinMsg, (msg) => this.handleServerMessage(msg));
+      await room.start(joinMsg, (msg) => {
+        if (attempt === this.connectSeq) {
+          this.handleServerMessage(msg);
+        }
+      });
     } catch (err) {
+      if (attempt !== this.connectSeq) return;
       const msg = err instanceof Error ? err.message : String(err);
       this.reportError(msg);
       this.hostRoom?.dispose();
@@ -130,63 +156,259 @@ export class GameNetClient {
     }
   }
 
-  private connectAsP2pGuest(joinMsg: ClientToServerMsg & { type: 'join' }): void {
-    const peer = new Peer({
-      debug: 0,
-      config: getPeerIceConfig(),
-    });
-    this.peer = peer;
-    let opened = false;
-    const timeoutId = window.setTimeout(() => {
-      if (!opened) {
-        this.reportError(`Could not reach Room "${joinMsg.roomId}". Make sure the host created the room and kept the tab open.`);
-        this.disconnect();
-      }
-    }, 11000);
+  private startGuestPingLoop(attempt: number): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+    }
+    this.pingTimer = window.setInterval(() => {
+      if (attempt !== this.connectSeq) return;
+      this.sendControlMsg({ type: 'ping', clientTimeMs: performance.now() });
+    }, 1000);
+  }
 
-    peer.on('open', () => {
-      const targetId = roomPeerId(joinMsg.roomId || '');
-      const conn = peer.connect(targetId, { reliable: true });
-      this.peerConn = conn;
+  private connectAsHybridGuest(
+    joinMsg: ClientToServerMsg & { type: 'join' },
+    attempt: number
+  ): void {
+    const cleanRoomId = (joinMsg.roomId || '').trim().toUpperCase();
+    const uid = joinMsg.clientUid || this.guestUid;
+    let gotWelcome = false;
+    let peerUnavailable = false;
+    const isCurrent = () => attempt === this.connectSeq;
 
-      conn.on('open', () => {
-        opened = true;
-        window.clearTimeout(timeoutId);
-        conn.send(joinMsg);
-        this.pingTimer = window.setInterval(() => {
-          if (conn.open) {
-            conn.send({ type: 'ping', clientTimeMs: performance.now() });
-          }
-        }, 1000);
-      });
+    const clearTimeoutGuard = (tid: number) => {
+      window.clearTimeout(tid);
+    };
 
-      conn.on('data', (raw) => {
-        const msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as ServerToClientMsg;
-        this.handleServerMessage(msg);
-      });
-
-      conn.on('close', () => {
-        window.clearTimeout(timeoutId);
-        this.stats.connected = false;
-        this.reportError('Disconnected from room host.');
-      });
-
-      conn.on('error', (err) => {
-        window.clearTimeout(timeoutId);
-        this.reportError(err?.message || 'Peer connection failed.');
-      });
-    });
-
-    peer.on('error', (err) => {
-      window.clearTimeout(timeoutId);
-      const eType = (err as { type?: string })?.type;
-      if (eType === 'peer-unavailable') {
-        this.reportError(`Room "${joinMsg.roomId}" not found. Ask the creator to check the Room Code.`);
+    const overallTimeout = window.setTimeout(() => {
+      if (!isCurrent() || gotWelcome) return;
+      if (peerUnavailable) {
+        this.reportError(
+          `Room "${cleanRoomId}" not found. Make sure the Host created the room and kept that tab open.`
+        );
       } else {
-        this.reportError(err?.message || 'Unable to connect to room.');
+        this.reportError(
+          `Could not reach Room "${cleanRoomId}". Make sure the host created the room and kept the tab open.`
+        );
       }
-      this.stats.connected = false;
-    });
+      this.disconnect();
+    }, 9500);
+    this.connectTimers.push(overallTimeout);
+
+    const stopRelayClients = (except?: WssMqttClient | null) => {
+      for (const rc of this.relayClients) {
+        if (rc !== except) rc.close();
+      }
+      this.relayClients = except ? [except] : [];
+    };
+
+    const stopWebRtc = () => {
+      try {
+        this.peerConn?.close();
+      } catch {
+        // ignore
+      }
+      this.peerConn = null;
+      try {
+        this.peer?.destroy();
+      } catch {
+        // ignore
+      }
+      this.peer = null;
+    };
+
+    const acceptGuestMessage = (
+      transport: RoomTransportKind,
+      msg: ServerToClientMsg,
+      relayClient?: WssMqttClient,
+      c2hTopic?: string
+    ) => {
+      if (!isCurrent()) return;
+
+      if (msg.type === 'error') {
+        if (!gotWelcome || this.activeTransport === transport) {
+          clearTimeoutGuard(overallTimeout);
+          this.handleServerMessage(msg);
+        }
+        return;
+      }
+
+      if (msg.type === 'welcome') {
+        gotWelcome = true;
+        clearTimeoutGuard(overallTimeout);
+
+        const prevTransport = this.activeTransport;
+        // Priority: BroadcastChannel ('bc') > Direct WebRTC ('webrtc') > WSS Relay ('relay')
+        if (!prevTransport) {
+          this.activeTransport = transport;
+          if (transport === 'bc') {
+            stopWebRtc();
+            stopRelayClients(null);
+          } else if (transport === 'webrtc') {
+            stopRelayClients(null);
+          } else if (transport === 'relay' && relayClient && c2hTopic) {
+            this.activeRelayClient = relayClient;
+            this.activeRelayC2HTopic = c2hTopic;
+            stopRelayClients(relayClient);
+          }
+          this.startGuestPingLoop(attempt);
+          this.handleServerMessage(msg);
+          return;
+        }
+
+        if (transport === 'webrtc' && prevTransport === 'relay') {
+          // Seamless upgrade from WSS Relay -> low-latency WebRTC DataChannel
+          this.activeTransport = 'webrtc';
+          this.activeRelayClient = null;
+          this.activeRelayC2HTopic = '';
+          stopRelayClients(null);
+          if (
+            this.welcome &&
+            this.welcome.playerId === msg.playerId &&
+            this.welcome.phase === msg.phase &&
+            msg.phase === 'lobby'
+          ) {
+            this.welcome = msg;
+            return;
+          }
+        }
+      }
+
+      if (this.activeTransport === transport) {
+        if (transport === 'relay' && relayClient && this.activeRelayClient && relayClient !== this.activeRelayClient) {
+          return;
+        }
+        this.handleServerMessage(msg);
+      }
+    };
+
+    // Tier 1: Same-Browser BroadcastChannel (< 5 ms instant connection across tabs)
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const bc = new BroadcastChannel(roomBroadcastChannelName(cleanRoomId));
+        this.bc = bc;
+        bc.onmessage = (ev) => {
+          const env = ev.data as { targetUid?: string; msg?: ServerToClientMsg } | null;
+          if (!env || env.targetUid !== uid || !env.msg) return;
+          acceptGuestMessage('bc', env.msg);
+        };
+        bc.postMessage({ clientUid: uid, msg: joinMsg });
+        const bcRetry = window.setTimeout(() => {
+          if (isCurrent() && !gotWelcome && this.bc === bc) {
+            try {
+              bc.postMessage({ clientUid: uid, msg: joinMsg });
+            } catch {
+              // ignore
+            }
+          }
+        }, 220);
+        this.connectTimers.push(bcRetry);
+      } catch {
+        // ignore if BroadcastChannel unavailable
+      }
+    }
+
+    // Tier 2: Direct WebRTC P2P via PeerJS
+    try {
+      const peer = new Peer({
+        debug: 0,
+        config: getPeerIceConfig(),
+      });
+      this.peer = peer;
+
+      peer.on('open', () => {
+        if (!isCurrent() || this.activeTransport === 'bc') return;
+        const targetId = roomPeerId(cleanRoomId);
+        const conn = peer.connect(targetId, { reliable: true, serialization: 'json' });
+        this.peerConn = conn;
+
+        conn.on('open', () => {
+          if (!isCurrent() || this.activeTransport === 'bc') {
+            conn.close();
+            return;
+          }
+          conn.send({
+            ...joinMsg,
+            sessionToken: this.welcome?.sessionToken ?? joinMsg.sessionToken,
+          });
+        });
+
+        conn.on('data', (raw) => {
+          if (!isCurrent()) return;
+          let msg: ServerToClientMsg;
+          try {
+            msg = (typeof raw === 'string' ? JSON.parse(raw) : raw) as ServerToClientMsg;
+          } catch {
+            return;
+          }
+          acceptGuestMessage('webrtc', msg);
+        });
+
+        conn.on('close', () => {
+          if (isCurrent() && this.activeTransport === 'webrtc') {
+            this.stats.connected = false;
+            this.reportError('Disconnected from room host.');
+          }
+        });
+      });
+
+      peer.on('error', (err) => {
+        if (!isCurrent()) return;
+        const eType = (err as { type?: string })?.type;
+        if (eType === 'peer-unavailable') {
+          peerUnavailable = true;
+        }
+      });
+    } catch {
+      // ignore; BroadcastChannel and Relay still race
+    }
+
+    // Tier 3: Universal WSS MQTT Relay (bypasses strict Symmetric NAT / 4G/5G CGNAT / UDP firewalls)
+    const topics = roomRelayTopics(cleanRoomId);
+    const launchRelayBroker = (brokerUrl: string) => {
+      if (!isCurrent() || this.activeTransport === 'bc' || this.activeTransport === 'webrtc') return;
+      const rc = new WssMqttClient(
+        brokerUrl,
+        `ak_g_${cleanRoomId}_${Math.random().toString(36).slice(2, 8)}`
+      );
+      rc.subscribe(topics.h2c(uid));
+      rc.subscribe(topics.bcast);
+      rc.onReady(() => {
+        if (!isCurrent() || gotWelcome) return;
+        rc.publish(topics.c2h(uid), joinMsg);
+      });
+      rc.onMessage((_topic, payloadStr) => {
+        if (!isCurrent()) return;
+        let msg: ServerToClientMsg;
+        try {
+          msg = JSON.parse(payloadStr) as ServerToClientMsg;
+        } catch {
+          return;
+        }
+        acceptGuestMessage('relay', msg, rc, topics.c2h(uid));
+      });
+      rc.connect();
+      this.relayClients.push(rc);
+    };
+
+    const relayTimer1 = window.setTimeout(() => {
+      launchRelayBroker(MQTT_RELAY_BROKERS[0]);
+    }, 90);
+    const relayTimer2 = window.setTimeout(() => {
+      if (!gotWelcome) {
+        launchRelayBroker(MQTT_RELAY_BROKERS[1]);
+      }
+    }, 1500);
+    const relayRetryTimer = window.setTimeout(() => {
+      if (!gotWelcome && isCurrent()) {
+        for (const rc of this.relayClients) {
+          if (rc.isConnected()) {
+            rc.publish(topics.c2h(uid), joinMsg);
+          }
+        }
+      }
+    }, 3200);
+    this.connectTimers.push(relayTimer1, relayTimer2, relayRetryTimer);
   }
 
   private connectWebSocket(url: string, joinMsg: ClientToServerMsg): void {
@@ -283,8 +505,20 @@ export class GameNetClient {
       this.hostRoom.handleHostLocalMessage(msg);
       return;
     }
-    if (this.peerConn && this.peerConn.open) {
+    if (this.activeTransport === 'bc' && this.bc) {
+      try {
+        this.bc.postMessage({ clientUid: this.guestUid, msg });
+      } catch {
+        // ignore
+      }
+      return;
+    }
+    if (this.activeTransport === 'webrtc' && this.peerConn && this.peerConn.open) {
       this.peerConn.send(msg);
+      return;
+    }
+    if (this.activeTransport === 'relay' && this.activeRelayClient && this.activeRelayC2HTopic) {
+      this.activeRelayClient.publish(this.activeRelayC2HTopic, msg);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
@@ -332,11 +566,36 @@ export class GameNetClient {
   }
 
   public disconnect(): void {
+    this.connectSeq += 1;
     this.recentInputs = [];
+    for (const t of this.connectTimers) {
+      window.clearTimeout(t);
+    }
+    this.connectTimers = [];
     if (this.pingTimer !== null) {
       clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
+    if (this.bc) {
+      try {
+        this.bc.postMessage({ clientUid: this.guestUid, leave: true });
+        this.bc.close();
+      } catch {
+        // ignore
+      }
+      this.bc = null;
+    }
+    if (this.activeRelayClient && this.activeRelayC2HTopic) {
+      this.activeRelayClient.publish(this.activeRelayC2HTopic, { leave: true });
+    }
+    for (const rc of this.relayClients) {
+      rc.close();
+    }
+    this.relayClients = [];
+    this.activeRelayClient = null;
+    this.activeRelayC2HTopic = '';
+    this.activeTransport = null;
+
     if (this.ws) {
       this.ws.close();
       this.ws = null;
