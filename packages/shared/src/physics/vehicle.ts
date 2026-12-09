@@ -395,6 +395,22 @@ export class KartWorld {
     this.world.timestep = prevDt;
   }
 
+  /**
+   * Applies lightweight wheel-to-wheel separation/bump impulse without resetting Rapier caches.
+   */
+  public nudgeKart(id: string, deltaPos: Vec3, deltaVel: Vec3): void {
+    const k = this.karts.get(id);
+    if (!k) return;
+    if (deltaPos.x !== 0 || deltaPos.y !== 0 || deltaPos.z !== 0) {
+      const t = k.body.translation();
+      k.body.setTranslation({ x: t.x + deltaPos.x, y: t.y + deltaPos.y, z: t.z + deltaPos.z }, true);
+    }
+    if (deltaVel.x !== 0 || deltaVel.y !== 0 || deltaVel.z !== 0) {
+      const lv = k.body.linvel();
+      k.body.setLinvel({ x: lv.x + deltaVel.x, y: lv.y + deltaVel.y, z: lv.z + deltaVel.z }, true);
+    }
+  }
+
   public getKartTelemetry(id: string): KartTelemetry | null {
     return this.karts.get(id)?.telemetry ?? null;
   }

@@ -3,11 +3,13 @@ import {
   PHYSICS_VERSION,
   PROTOCOL_VERSION,
   RemoteKartInterpolator,
+  packKartState,
   unpackKartState,
   type ClientToServerMsg,
   type InterpolatedRemoteKart,
   type KartClassId,
   type KartInput,
+  type KartSnapshotState,
   type RoomSettings,
   type RoomTrackId,
   type ServerRoomStateMsg,
@@ -265,8 +267,8 @@ export class GameNetClient {
           if (
             this.welcome &&
             this.welcome.playerId === msg.playerId &&
-            this.welcome.phase === msg.phase &&
-            msg.phase === 'lobby'
+            this.welcome.roomId === msg.roomId &&
+            (this.welcome.phase === msg.phase || (this.welcome.phase === 'racing' && msg.phase === 'racing'))
           ) {
             this.welcome = msg;
             return;
@@ -357,6 +359,34 @@ export class GameNetClient {
         const eType = (err as { type?: string })?.type;
         if (eType === 'peer-unavailable') {
           peerUnavailable = true;
+          // Retry WebRTC once 2.2s later in case Host finished signaling slightly after Guest
+          const rtcRetry = window.setTimeout(() => {
+            if (!isCurrent() || peer.destroyed || this.activeTransport === 'bc' || this.activeTransport === 'webrtc') {
+              return;
+            }
+            const targetId = roomPeerId(cleanRoomId);
+            const conn = peer.connect(targetId, { reliable: true, serialization: 'json' });
+            this.peerConn = conn;
+            conn.on('open', () => {
+              if (!isCurrent() || this.activeTransport === 'bc') {
+                conn.close();
+                return;
+              }
+              conn.send({
+                ...joinMsg,
+                sessionToken: this.welcome?.sessionToken ?? joinMsg.sessionToken,
+              });
+            });
+            conn.on('data', (raw) => {
+              if (!isCurrent()) return;
+              try {
+                acceptGuestMessage('webrtc', (typeof raw === 'string' ? JSON.parse(raw) : raw) as ServerToClientMsg);
+              } catch {
+                // ignore
+              }
+            });
+          }, 2200);
+          this.connectTimers.push(rtcRetry);
         }
       });
     } catch {
@@ -492,7 +522,7 @@ export class GameNetClient {
       const unpacked = msg.karts.map(unpackKartState);
       const myId = this.welcome.playerId;
       const mine = unpacked.find((k) => k.id === myId);
-      if (mine) {
+      if (mine && !this.welcome.authoritativeLocal) {
         this.onReconcileCb?.(msg.ackSeqs[myId] ?? 0, mine);
       }
       this.interpolator.pushSnapshot(performance.now(), msg.serverTimeMs, unpacked, myId);
@@ -559,6 +589,31 @@ export class GameNetClient {
     this.recentInputs.push({ seq, ...input });
     if (this.recentInputs.length > 4) this.recentInputs.shift();
     this.sendControlMsg(msg);
+  }
+
+  public sendClientState(
+    seq: number,
+    snap: KartSnapshotState,
+    progress: {
+      lapNumber: number;
+      progressFrac: number;
+      hasStartedLap: boolean;
+      finished: boolean;
+      bestLapMs: number | null;
+    }
+  ): void {
+    if (!this.welcome) return;
+    const packed = packKartState(this.welcome.playerId, this.welcome.kartId, snap);
+    this.sendControlMsg({
+      type: 'client_state',
+      seq,
+      state: packed,
+      lapNumber: progress.lapNumber,
+      progressFrac: progress.progressFrac,
+      hasStartedLap: progress.hasStartedLap,
+      finished: progress.finished,
+      bestLapMs: progress.bestLapMs,
+    });
   }
 
   public sampleRemotes(): InterpolatedRemoteKart[] {

@@ -813,6 +813,7 @@ export const App: React.FC = () => {
       let prevTime = performance.now();
       let accumulator = 0;
       let netAccumulator = 0;
+      let stateEmitAccum = 0;
       let frameCount = 0;
       let wallFpsAccum = 0;
       let hudAccum = 0;
@@ -860,8 +861,8 @@ export const App: React.FC = () => {
         return sampled;
       };
 
-      let prevPose: { pos: Vec3; rot: Quat } = worldRef.current!.getKartPose(LOCAL_KART_ID)!;
-      let currPose: { pos: Vec3; rot: Quat } = prevPose;
+      let prevPose: { pos: Vec3; rot: Quat; linvel: Vec3; angvel: Vec3 } = worldRef.current!.getKartPose(LOCAL_KART_ID)!;
+      let currPose: { pos: Vec3; rot: Quat; linvel: Vec3; angvel: Vec3 } = prevPose;
       let latestInput: KartInput = ZERO_INPUT;
 
       const qPrev = new THREE.Quaternion();
@@ -887,6 +888,7 @@ export const App: React.FC = () => {
         if (actions.horn) audioRef.current.triggerHorn();
 
         const isOnline = netRef.current.stats.connected && predRef.current !== null;
+        const clientAuth = Boolean(netRef.current.welcome?.authoritativeLocal);
         const pausedOffline = !isOnline && hubTabRef.current !== null;
 
         // Offline 5-Light Quick Race Start Countdown
@@ -910,7 +912,84 @@ export const App: React.FC = () => {
         const kw = worldRef.current!;
         const activeTrack = getCompiledTrack();
 
-        if (isOnline) {
+        if (isOnline && clientAuth) {
+          const mpPhase =
+            netRef.current.roomState?.phase ?? netRef.current.welcome?.phase ?? 'lobby';
+          const inActiveMatch = mpPhase === 'countdown' || mpPhase === 'racing' || raceStartedRef.current;
+          if (inActiveMatch) {
+            accumulator = Math.min(accumulator + frameDt, FIXED_DT * 6);
+            while (accumulator >= FIXED_DT) {
+              const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
+              const sampled = applySmartAutoShift(
+                inputCtrl.sample(FIXED_DT, telBefore?.speedMps ?? 0, touchStateRef.current),
+                telBefore,
+                FIXED_DT
+              );
+              latestInput = raceStartedRef.current
+                ? sampled
+                : { throttle: 0, brake: 0.5, steer: 0, shiftUp: false, shiftDown: false };
+              prevPose = kw.getKartPose(LOCAL_KART_ID) ?? currPose;
+              kw.step({ [LOCAL_KART_ID]: latestInput }, FIXED_DT);
+              currPose = kw.getKartPose(LOCAL_KART_ID)!;
+              accumulator -= FIXED_DT;
+            }
+
+            if (raceStartedRef.current) {
+              // Soft wheel-to-wheel peer separation/bump against interpolated rivals
+              const remotesNow = netRef.current.sampleRemotes();
+              for (const rk of remotesNow) {
+                const dx = currPose.pos.x - rk.pos.x;
+                const dz = currPose.pos.z - rk.pos.z;
+                const dy = Math.abs(currPose.pos.y - rk.pos.y);
+                const distSq = dx * dx + dz * dz;
+                const minSep = 1.24;
+                if (dy < 0.75 && distSq > 1e-4 && distSq < minSep * minSep) {
+                  const dist = Math.sqrt(distSq);
+                  const nx = dx / dist;
+                  const nz = dz / dist;
+                  const overlap = minSep - dist;
+                  const relVn =
+                    (currPose.linvel.x - rk.linvel.x) * nx +
+                    (currPose.linvel.z - rk.linvel.z) * nz;
+                  const pushPos = Math.min(overlap * 0.45, 0.08);
+                  const impulseVn = relVn < 0 ? -relVn * 0.85 : 0.55;
+                  kw.nudgeKart(
+                    LOCAL_KART_ID,
+                    { x: nx * pushPos, y: 0, z: nz * pushPos },
+                    { x: nx * impulseVn, y: 0, z: nz * impulseVn }
+                  );
+                  currPose = kw.getKartPose(LOCAL_KART_ID)!;
+                }
+              }
+
+              // Emit compact local state at adaptive 16-20 Hz (0 Hz in lobby/countdown)
+              stateEmitAccum += frameDt;
+              const pCount = roomStateRef.current?.players.length ?? 2;
+              const emitPeriod = pCount >= 4 ? 0.062 : 0.05;
+              if (stateEmitAccum >= emitPeriod) {
+                stateEmitAccum = 0;
+                const snap = kw.getKartState(LOCAL_KART_ID);
+                if (snap) {
+                  const curTimer = lapTimerRef.current;
+                  netSeqRef.current += 1;
+                  netRef.current.sendClientState(netSeqRef.current, snap, {
+                    lapNumber: curTimer.state.lapNumber,
+                    progressFrac: curTimer.state.progressFrac,
+                    hasStartedLap: curTimer.state.hasStartedLap,
+                    finished: curTimer.state.lapNumber > targetLapsRef.current,
+                    bestLapMs: curTimer.state.bestLapMs,
+                  });
+                }
+              }
+            }
+          } else {
+            const lobbyPose = kw.getKartPose(LOCAL_KART_ID);
+            if (lobbyPose) {
+              prevPose = lobbyPose;
+              currPose = lobbyPose;
+            }
+          }
+        } else if (isOnline) {
           netAccumulator = Math.min(netAccumulator + frameDt, netStepDt * 3);
           while (netAccumulator >= netStepDt) {
             const telBefore = kw.getKartTelemetry(LOCAL_KART_ID);
@@ -988,8 +1067,9 @@ export const App: React.FC = () => {
           }
         }
 
-        const stepSpan = isOnline ? netStepDt : FIXED_DT;
-        const alpha = (isOnline ? netAccumulator : accumulator) / stepSpan;
+        const useNetStep = isOnline && !clientAuth;
+        const stepSpan = useNetStep ? netStepDt : FIXED_DT;
+        const alpha = (useNetStep ? netAccumulator : accumulator) / stepSpan;
         pInterp.set(
           prevPose.pos.x + (currPose.pos.x - prevPose.pos.x) * alpha,
           prevPose.pos.y + (currPose.pos.y - prevPose.pos.y) * alpha,
@@ -999,7 +1079,7 @@ export const App: React.FC = () => {
         qCurr.set(currPose.rot.x, currPose.rot.y, currPose.rot.z, currPose.rot.w);
         qInterp.slerpQuaternions(qPrev, qCurr, alpha);
 
-        if (isOnline && predRef.current) {
+        if (useNetStep && predRef.current) {
           const smoothed = predRef.current.getVisualSmoothedPose(
             { x: pInterp.x, y: pInterp.y, z: pInterp.z },
             { x: qInterp.x, y: qInterp.y, z: qInterp.z, w: qInterp.w }
@@ -1065,7 +1145,7 @@ export const App: React.FC = () => {
         if (isOnline) {
           const remotes = netRef.current.sampleRemotes();
           const activeIds = new Set<string>();
-          const markerPalette = ['#38bdf8', '#f97316', '#a855f7', '#eab308', '#ec4899'];
+          const markerPalette = ['#38bdf8', '#f97316', '#a855f7', '#eab308', '#ec4899', '#22c55e'];
           for (const rk of remotes) {
             activeIds.add(rk.id);
             remotePositions.push(rk.pos);

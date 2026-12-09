@@ -3,7 +3,7 @@ import { clamp, lerp, type Quat, type Vec3 } from '../math/types.js';
 import type { UnpackedKartState } from './protocol.js';
 
 export const REMOTE_INTERP_DELAY_MS = 100;
-export const REMOTE_MAX_EXTRAP_MS = 150;
+export const REMOTE_MAX_EXTRAP_MS = 220;
 
 interface RemoteSnapshotEntry {
   serverTimeMs: number;
@@ -15,6 +15,7 @@ export interface InterpolatedRemoteKart {
   kartId: KartClassId;
   pos: Vec3;
   rot: Quat;
+  linvel: Vec3;
   steerAngleRad: number;
   speedMps: number;
   rpm: number;
@@ -54,13 +55,29 @@ function slerpQuat(a: Quat, b: Quat, t: number): Quat {
   };
 }
 
+function hermiteComponent(p0: number, v0: number, p1: number, v1: number, dtSec: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  const h00 = 2 * t3 - 3 * t2 + 1;
+  const h10 = t3 - 2 * t2 + t;
+  const h01 = -2 * t3 + 3 * t2;
+  const h11 = t3 - t2;
+  return h00 * p0 + h10 * dtSec * v0 + h01 * p1 + h11 * dtSec * v1;
+}
+
 export class RemoteKartInterpolator {
   private readonly buffers = new Map<string, RemoteSnapshotEntry[]>();
   private clockOffsetMs: number | null = null;
+  private lastArrivalLocalMs: number | null = null;
+  private lastArrivalServerMs: number | null = null;
+  private jitterMs = 12;
 
   public clear(): void {
     this.buffers.clear();
     this.clockOffsetMs = null;
+    this.lastArrivalLocalMs = null;
+    this.lastArrivalServerMs = null;
+    this.jitterMs = 12;
   }
 
   public pushSnapshot(
@@ -69,13 +86,25 @@ export class RemoteKartInterpolator {
     karts: UnpackedKartState[],
     excludeId?: string
   ): void {
-    // Smooth server-to-local clock offset estimation
     const sampleOffset = localNowMs - serverTimeMs;
     if (this.clockOffsetMs === null) {
       this.clockOffsetMs = sampleOffset;
     } else {
-      this.clockOffsetMs = lerp(this.clockOffsetMs, sampleOffset, 0.08);
+      // Dampen sudden network spikes so render clock never jumps backwards/forwards
+      const diff = clamp(sampleOffset - this.clockOffsetMs, -80, 80);
+      this.clockOffsetMs += diff * 0.08;
     }
+
+    if (this.lastArrivalLocalMs !== null && this.lastArrivalServerMs !== null) {
+      const arrivalDelta = localNowMs - this.lastArrivalLocalMs;
+      const serverDelta = serverTimeMs - this.lastArrivalServerMs;
+      if (serverDelta > 5 && serverDelta < 500) {
+        const transitJitter = Math.abs(arrivalDelta - serverDelta);
+        this.jitterMs = lerp(this.jitterMs, clamp(transitJitter, 0, 120), 0.15);
+      }
+    }
+    this.lastArrivalLocalMs = localNowMs;
+    this.lastArrivalServerMs = serverTimeMs;
 
     const activeIds = new Set<string>();
     for (const state of karts) {
@@ -102,7 +131,8 @@ export class RemoteKartInterpolator {
 
   public sampleAll(localNowMs: number): InterpolatedRemoteKart[] {
     if (this.clockOffsetMs === null) return [];
-    const renderServerTimeMs = localNowMs - this.clockOffsetMs - REMOTE_INTERP_DELAY_MS;
+    const interpDelayMs = clamp(65 + this.jitterMs * 1.4, 70, 175);
+    const renderServerTimeMs = localNowMs - this.clockOffsetMs - interpDelayMs;
     const result: InterpolatedRemoteKart[] = [];
 
     for (const [, buf] of this.buffers) {
@@ -115,6 +145,7 @@ export class RemoteKartInterpolator {
           kartId: s.kartId,
           pos: { ...s.pos },
           rot: { ...s.rot },
+          linvel: { ...s.linvel },
           steerAngleRad: s.steerAngleRad,
           speedMps: Math.hypot(s.linvel.x, s.linvel.y, s.linvel.z),
           rpm: s.rpm,
@@ -125,18 +156,23 @@ export class RemoteKartInterpolator {
 
       const newest = buf[buf.length - 1]!;
       if (renderServerTimeMs >= newest.serverTimeMs) {
-        // Short velocity extrapolation capped at 150 ms on packet loss
-        const extrapS = clamp((renderServerTimeMs - newest.serverTimeMs) / 1000, 0, REMOTE_MAX_EXTRAP_MS / 1000);
+        // Smooth velocity-damped extrapolation capped at 220 ms on jitter/loss
+        const rawExtrapS = (renderServerTimeMs - newest.serverTimeMs) / 1000;
+        const maxS = REMOTE_MAX_EXTRAP_MS / 1000;
+        const clampedS = clamp(rawExtrapS, 0, maxS);
+        // Gentle velocity attenuation beyond 110ms so karts don't overshoot corners
+        const effectiveS = clampedS <= 0.11 ? clampedS : 0.11 + (clampedS - 0.11) * 0.55;
         const s = newest.state;
         result.push({
           id: s.id,
           kartId: s.kartId,
           pos: {
-            x: s.pos.x + s.linvel.x * extrapS,
-            y: s.pos.y + s.linvel.y * extrapS,
-            z: s.pos.z + s.linvel.z * extrapS,
+            x: s.pos.x + s.linvel.x * effectiveS,
+            y: s.pos.y + s.linvel.y * effectiveS,
+            z: s.pos.z + s.linvel.z * effectiveS,
           },
           rot: { ...s.rot },
+          linvel: { ...s.linvel },
           steerAngleRad: s.steerAngleRad,
           speedMps: Math.hypot(s.linvel.x, s.linvel.y, s.linvel.z),
           rpm: s.rpm,
@@ -145,26 +181,41 @@ export class RemoteKartInterpolator {
         continue;
       }
 
-      // Find bracket [a, b] containing renderServerTimeMs
       for (let i = 1; i < buf.length; i++) {
         const a = buf[i - 1]!;
         const b = buf[i]!;
         if (renderServerTimeMs <= b.serverTimeMs) {
-          const span = Math.max(1, b.serverTimeMs - a.serverTimeMs);
-          const t = clamp((renderServerTimeMs - a.serverTimeMs) / span, 0, 1);
+          const spanMs = Math.max(1, b.serverTimeMs - a.serverTimeMs);
+          const spanSec = spanMs / 1000;
+          const t = clamp((renderServerTimeMs - a.serverTimeMs) / spanMs, 0, 1);
           const sa = a.state;
           const sb = b.state;
           const speedA = Math.hypot(sa.linvel.x, sa.linvel.y, sa.linvel.z);
           const speedB = Math.hypot(sb.linvel.x, sb.linvel.y, sb.linvel.z);
+          const distJump = Math.hypot(sb.pos.x - sa.pos.x, sb.pos.y - sa.pos.y, sb.pos.z - sa.pos.z);
+          // Use Hermite spline when points are continuous (< 6m apart in a snapshot span)
+          const useHermite = spanSec <= 0.35 && distJump < 12;
+          const pos: Vec3 = useHermite
+            ? {
+                x: hermiteComponent(sa.pos.x, sa.linvel.x, sb.pos.x, sb.linvel.x, spanSec, t),
+                y: lerp(sa.pos.y, sb.pos.y, t),
+                z: hermiteComponent(sa.pos.z, sa.linvel.z, sb.pos.z, sb.linvel.z, spanSec, t),
+              }
+            : {
+                x: lerp(sa.pos.x, sb.pos.x, t),
+                y: lerp(sa.pos.y, sb.pos.y, t),
+                z: lerp(sa.pos.z, sb.pos.z, t),
+              };
           result.push({
             id: sb.id,
             kartId: sb.kartId,
-            pos: {
-              x: lerp(sa.pos.x, sb.pos.x, t),
-              y: lerp(sa.pos.y, sb.pos.y, t),
-              z: lerp(sa.pos.z, sb.pos.z, t),
-            },
+            pos,
             rot: slerpQuat(sa.rot, sb.rot, t),
+            linvel: {
+              x: lerp(sa.linvel.x, sb.linvel.x, t),
+              y: lerp(sa.linvel.y, sb.linvel.y, t),
+              z: lerp(sa.linvel.z, sb.linvel.z, t),
+            },
             steerAngleRad: lerp(sa.steerAngleRad, sb.steerAngleRad, t),
             speedMps: lerp(speedA, speedB, t),
             rpm: lerp(sa.rpm, sb.rpm, t),

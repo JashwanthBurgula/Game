@@ -1,30 +1,27 @@
 import Peer, { type DataConnection } from 'peerjs';
 import {
-  FIXED_DT,
   KART_CONFIGS,
-  KartWorld,
   MAX_ROOM_PLAYERS,
   PHYSICS_VERSION,
   PROTOCOL_VERSION,
-  RaceLapTimer,
   SNAPSHOT_RATE_HZ,
+  clamp,
   getTrackById,
-  initPhysics,
   packKartState,
   rankRacers,
-  sanitizeKartInput,
   type ClientJoinMsg,
   type ClientToServerMsg,
   type KartClassId,
-  type KartInput,
   type LobbyPlayerInfo,
+  type QuantizedKartState,
   type RaceResultRow,
   type RoomSettings,
   type RoomTrackId,
   type ServerRoomStateMsg,
   type ServerToClientMsg,
-  type TrackId,
+  type Vec3,
 } from '@apex/shared';
+import { createInitialDrivetrainState } from '@apex/shared';
 import { MQTT_RELAY_BROKERS, WssMqttClient, roomRelayTopics } from './wssRelay.js';
 
 export type RoomTransportKind = 'bc' | 'webrtc' | 'relay';
@@ -43,15 +40,6 @@ const ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
-const ZERO_INPUT: KartInput = {
-  throttle: 0,
-  brake: 0,
-  steer: 0,
-  shiftUp: false,
-  shiftDown: false,
-  nitro: false,
-};
-
 interface HostPlayerSlot {
   id: string;
   guestUid: string;
@@ -67,12 +55,16 @@ interface HostPlayerSlot {
   conn: DataConnection | null;
   sendFn?: (msg: ServerToClientMsg) => void;
   onLocalMsg?: (msg: ServerToClientMsg) => void;
-  latestInput: KartInput;
-  lastSeq: number;
-  inputQueue: Map<number, KartInput>;
-  timer: RaceLapTimer | null;
+  spawnPos: Vec3;
+  spawnYawRad: number;
+  latestState: QuantizedKartState;
+  lastStateSeq: number;
+  lapNumber: number;
+  progressFrac: number;
+  hasStartedLap: boolean;
   finished: boolean;
   finishTimeMs: number | null;
+  bestLapMs: number | null;
 }
 
 export function roomPeerId(roomId: string): string {
@@ -87,17 +79,90 @@ export function getPeerIceConfig(): { iceServers: RTCIceServer[] } {
   return { iceServers: ICE_SERVERS };
 }
 
+function makeInitialQuantizedState(
+  id: string,
+  kartId: KartClassId,
+  pos: Vec3,
+  yawRad: number
+): QuantizedKartState {
+  const halfYaw = yawRad * 0.5;
+  const cfg = KART_CONFIGS[kartId];
+  return packKartState(id, kartId, {
+    pos,
+    rot: { x: 0, y: Math.sin(halfYaw), z: 0, w: Math.cos(halfYaw) },
+    linvel: { x: 0, y: 0, z: 0 },
+    angvel: { x: 0, y: 0, z: 0 },
+    steerAngleRad: 0,
+    prevLatG: 0,
+    drivetrain: createInitialDrivetrainState(cfg),
+    wheelCompression: [0, 0, 0, 0],
+    wheelSpinAngle: [0, 0, 0, 0],
+    wheelTempC: [25, 25, 25, 25],
+    wheelWear: [0, 0, 0, 0],
+    prevShiftUp: false,
+    prevShiftDown: false,
+  });
+}
+
+function sanitizeIncomingKartState(
+  id: string,
+  kartId: KartClassId,
+  raw: QuantizedKartState
+): QuantizedKartState | null {
+  if (
+    !raw ||
+    !Number.isFinite(raw.px) ||
+    !Number.isFinite(raw.py) ||
+    !Number.isFinite(raw.pz) ||
+    !Number.isFinite(raw.qx) ||
+    !Number.isFinite(raw.qy) ||
+    !Number.isFinite(raw.qz) ||
+    !Number.isFinite(raw.qw) ||
+    !Number.isFinite(raw.vx) ||
+    !Number.isFinite(raw.vy) ||
+    !Number.isFinite(raw.vz)
+  ) {
+    return null;
+  }
+  const speedMps = Math.hypot(raw.vx, raw.vy, raw.vz) / 1000;
+  if (speedMps > 75) {
+    return null;
+  }
+  return {
+    id,
+    kartId,
+    px: Math.round(clamp(raw.px, -5_000_000, 5_000_000)),
+    py: Math.round(clamp(raw.py, -500_000, 500_000)),
+    pz: Math.round(clamp(raw.pz, -5_000_000, 5_000_000)),
+    qx: Math.round(clamp(raw.qx, -10000, 10000)),
+    qy: Math.round(clamp(raw.qy, -10000, 10000)),
+    qz: Math.round(clamp(raw.qz, -10000, 10000)),
+    qw: Math.round(clamp(raw.qw, -10000, 10000)),
+    vx: Math.round(clamp(raw.vx, -75_000, 75_000)),
+    vy: Math.round(clamp(raw.vy, -75_000, 75_000)),
+    vz: Math.round(clamp(raw.vz, -75_000, 75_000)),
+    ax: Math.round(clamp(Number.isFinite(raw.ax) ? raw.ax : 0, -50_000, 50_000)),
+    ay: Math.round(clamp(Number.isFinite(raw.ay) ? raw.ay : 0, -50_000, 50_000)),
+    az: Math.round(clamp(Number.isFinite(raw.az) ? raw.az : 0, -50_000, 50_000)),
+    st: Math.round(clamp(Number.isFinite(raw.st) ? raw.st : 0, -10000, 10000)),
+    lg: Math.round(clamp(Number.isFinite(raw.lg) ? raw.lg : 0, -20_000, 20_000)),
+    rpm: Math.round(clamp(Number.isFinite(raw.rpm) ? raw.rpm : 1500, 0, 25000)),
+    gear: Math.round(clamp(Number.isFinite(raw.gear) ? raw.gear : 1, 0, 8)),
+    rw: Math.round(clamp(Number.isFinite(raw.rw) ? raw.rw : 0, -50_000, 50_000)),
+    ce: Math.round(clamp(Number.isFinite(raw.ce) ? raw.ce : 0, 0, 1000)),
+  };
+}
+
 /**
- * Host-authoritative multiplayer room engine running @apex/shared Rapier + Pacejka at 60 Hz.
- * Simultaneously listens on Same-Browser BroadcastChannel, PeerJS WebRTC P2P, and WSS MQTT Relay
- * so friends connect reliably across same-tab, Wi-Fi, and strict mobile/CGNAT networks.
+ * Lightweight Host-Authoritative Room Director & Relay for up to 6 human players.
+ * Each racer simulates their own kart at locked 60 FPS (zero rewind snaps, zero duplicate Rapier CPU load on Host)
+ * while Host runs the authoritative lobby, countdown, lap ranking, podium results, and adaptive 16-25 Hz snapshots.
  */
 export class HostRoomEngine {
   public readonly roomId: string;
   private peer: Peer | null = null;
   private bc: BroadcastChannel | null = null;
   private relayClients: WssMqttClient[] = [];
-  private world: KartWorld | null = null;
   private settings: RoomSettings;
   private phase: 'lobby' | 'countdown' | 'racing' | 'results' = 'lobby';
   private countdownRemS = 0;
@@ -108,7 +173,6 @@ export class HostRoomEngine {
   private hostId = '';
   private results: RaceResultRow[] = [];
   private readonly players = new Map<string, HostPlayerSlot>();
-  private readonly trimeshes = new Map<TrackId, { vertices: Float32Array; indices: Uint32Array }>();
   private loopTimer: number | null = null;
   private tickWorker: Worker | null = null;
   private disposed = false;
@@ -134,20 +198,13 @@ export class HostRoomEngine {
     hostJoin: ClientJoinMsg,
     onHostMsg: (msg: ServerToClientMsg) => void
   ): Promise<void> {
-    await initPhysics();
     if (this.disposed) return;
 
-    this.world = this.buildWorld(this.settings);
     this.addLocalHostPlayer(hostJoin, onHostMsg);
-
-    // 1. Same-browser instant channel (<1ms)
     this.setupBroadcastChannel();
-    // 2. Port-443/8884/8084 WSS MQTT Relay (bypass CGNAT / blocked UDP / background throttling)
     this.setupWssRelays();
-    // 3. Direct WebRTC P2P via PeerJS (with auto-reconnect keepalive)
     this.setupPeerJs();
-
-    this.startSimLoop();
+    this.startDirectorLoop();
   }
 
   private setupBroadcastChannel(): void {
@@ -164,21 +221,16 @@ export class HostRoomEngine {
           return;
         }
         if (!env.msg) return;
-        this.handleIncomingGuestMsg(
-          'bc',
-          cid,
-          env.msg,
-          (reply) => {
-            try {
-              bc.postMessage({ targetUid: cid, msg: reply });
-            } catch {
-              // ignore closed channel
-            }
+        this.handleIncomingGuestMsg('bc', cid, env.msg, (reply) => {
+          try {
+            bc.postMessage({ targetUid: cid, msg: reply });
+          } catch {
+            // ignore
           }
-        );
+        });
       };
     } catch {
-      // ignore if BroadcastChannel unavailable
+      // ignore
     }
   }
 
@@ -248,38 +300,15 @@ export class HostRoomEngine {
       });
 
       peer.on('error', () => {
-        // Non-fatal: BroadcastChannel & WSS Relay still keep the room reachable
+        // Non-fatal: BroadcastChannel & WSS Relay remain active
       });
 
       peer.on('connection', (conn) => {
         this.bindGuestWebRtcConnection(conn);
       });
     } catch {
-      // Non-fatal fallback
+      // Non-fatal
     }
-  }
-
-  private buildWorld(settings: RoomSettings): KartWorld {
-    if (settings.trackId === 'proving-ground') {
-      const kw = new KartWorld();
-      kw.setWeather(settings.weather);
-      kw.addStaticBox({ x: 500, y: 0.5, z: 500 }, { x: 0, y: -0.5, z: 0 }, 'asphalt', 0.15, 0.35);
-      return kw;
-    }
-    const track = getTrackById(settings.trackId);
-    const tid = track.def.id as TrackId;
-    let mesh = this.trimeshes.get(tid);
-    if (!mesh) {
-      mesh = track.buildBarrierTrimesh();
-      this.trimeshes.set(tid, mesh);
-    }
-    const kw = new KartWorld(
-      (x, y, z) => track.projectPoint(x, z, y).surface,
-      (x, y, z) => track.sampleGround(x, y, z)
-    );
-    kw.setWeather(settings.weather);
-    kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.22, 0.08);
-    return kw;
   }
 
   private getSpawnPose(trackId: RoomTrackId, kartId: KartClassId, slotIndex: number) {
@@ -292,8 +321,8 @@ export class HostRoomEngine {
         yawRad: grid.yawRad,
       };
     }
-    const spawnX = (slotIndex % 2 === 0 ? -2.2 : 2.2) + Math.floor(slotIndex / 2) * 0.5;
-    const spawnZ = 10 + Math.floor(slotIndex / 2) * 3.2;
+    const spawnX = (slotIndex % 2 === 0 ? -2.2 : 2.2) + Math.floor(slotIndex / 2) * 0.3;
+    const spawnZ = 10 + Math.floor(slotIndex / 2) * 3.4;
     return { pos: { x: spawnX, y: cfg.cogHeightM, z: spawnZ }, yawRad: 0 };
   }
 
@@ -302,12 +331,6 @@ export class HostRoomEngine {
     this.hostId = id;
     const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'rookie-rental';
     const spawn = this.getSpawnPose(this.settings.trackId, kartId, 0);
-    this.world?.addKart({ id, kartId, pos: spawn.pos, yawRad: spawn.yawRad });
-
-    const track =
-      this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
-    const timer = track ? new RaceLapTimer(track) : null;
-    if (timer) timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
 
     const slot: HostPlayerSlot = {
       id,
@@ -322,12 +345,16 @@ export class HostRoomEngine {
       transport: 'bc',
       conn: null,
       onLocalMsg: onHostMsg,
-      latestInput: { ...ZERO_INPUT },
-      lastSeq: 0,
-      inputQueue: new Map(),
-      timer,
+      spawnPos: spawn.pos,
+      spawnYawRad: spawn.yawRad,
+      latestState: makeInitialQuantizedState(id, kartId, spawn.pos, spawn.yawRad),
+      lastStateSeq: 0,
+      lapNumber: 1,
+      progressFrac: 0,
+      hasStartedLap: false,
       finished: false,
       finishTimeMs: null,
+      bestLapMs: null,
     };
     this.players.set(id, slot);
 
@@ -344,6 +371,7 @@ export class HostRoomEngine {
       spawnPos: spawn.pos,
       spawnYawRad: spawn.yawRad,
       isHost: true,
+      authoritativeLocal: true,
       phase: this.phase,
       settings: { ...this.settings },
     });
@@ -392,7 +420,6 @@ export class HostRoomEngine {
     if (!player || player.transport !== transport) return;
     if (this.phase === 'lobby') {
       this.players.delete(player.id);
-      this.world?.removeKart(player.id);
     } else {
       player.connected = false;
       player.conn = null;
@@ -440,8 +467,6 @@ export class HostRoomEngine {
         }
         existing.connected = true;
         existing.guestUid = uid;
-        const pose = this.world?.getKartPose(existing.id);
-        const fallback = this.getSpawnPose(this.settings.trackId, existing.kartId, existing.slotIndex);
         sendFn({
           type: 'welcome',
           protocolVersion: PROTOCOL_VERSION,
@@ -452,9 +477,10 @@ export class HostRoomEngine {
           trackId: this.settings.trackId,
           serverTick: this.serverTick,
           kartId: existing.kartId,
-          spawnPos: pose?.pos ?? fallback.pos,
-          spawnYawRad: fallback.yawRad,
+          spawnPos: existing.spawnPos,
+          spawnYawRad: existing.spawnYawRad,
           isHost: false,
+          authoritativeLocal: true,
           phase: this.phase,
           settings: { ...this.settings },
         });
@@ -486,12 +512,6 @@ export class HostRoomEngine {
       const playerId = `p${this.nextPlayerNum++}`;
       const kartId: KartClassId = KART_CONFIGS[msg.kartId] ? msg.kartId : 'rookie-rental';
       const spawn = this.getSpawnPose(this.settings.trackId, kartId, slotIdx);
-      this.world?.addKart({ id: playerId, kartId, pos: spawn.pos, yawRad: spawn.yawRad });
-
-      const track =
-        this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
-      const timer = track ? new RaceLapTimer(track) : null;
-      if (timer) timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
 
       const guest: HostPlayerSlot = {
         id: playerId,
@@ -507,12 +527,16 @@ export class HostRoomEngine {
         relayBrokerUrl,
         conn: conn ?? null,
         sendFn,
-        latestInput: { ...ZERO_INPUT },
-        lastSeq: 0,
-        inputQueue: new Map(),
-        timer,
+        spawnPos: spawn.pos,
+        spawnYawRad: spawn.yawRad,
+        latestState: makeInitialQuantizedState(playerId, kartId, spawn.pos, spawn.yawRad),
+        lastStateSeq: 0,
+        lapNumber: 1,
+        progressFrac: 0,
+        hasStartedLap: false,
         finished: false,
         finishTimeMs: null,
+        bestLapMs: null,
       };
       this.players.set(playerId, guest);
 
@@ -529,6 +553,7 @@ export class HostRoomEngine {
         spawnPos: spawn.pos,
         spawnYawRad: spawn.yawRad,
         isHost: false,
+        authoritativeLocal: true,
         phase: this.phase,
         settings: { ...this.settings },
       });
@@ -605,54 +630,96 @@ export class HostRoomEngine {
       this.results = [];
       for (const p of this.players.values()) {
         p.ready = p.id === this.hostId;
+        p.lastStateSeq = 0;
+        p.finished = false;
+        p.finishTimeMs = null;
+        p.lapNumber = 1;
+        p.progressFrac = 0;
+        p.hasStartedLap = false;
       }
       this.broadcastRoomState();
       return;
     }
 
-    if (msg.type === 'input') {
-      if (Array.isArray(msg.redundant)) {
-        for (const r of msg.redundant) {
-          if (typeof r.seq === 'number' && r.seq > player.lastSeq && !player.inputQueue.has(r.seq)) {
-            player.inputQueue.set(r.seq, sanitizeKartInput(r));
-          }
-        }
+    if (msg.type === 'client_state') {
+      if (this.phase !== 'racing') return;
+      if (typeof msg.seq !== 'number' || msg.seq <= player.lastStateSeq) return;
+      const sanitized = sanitizeIncomingKartState(player.id, player.kartId, msg.state);
+      if (!sanitized) return;
+
+      player.lastStateSeq = msg.seq;
+      player.latestState = sanitized;
+      player.lapNumber = Math.max(1, Math.min(99, Math.round(msg.lapNumber || 1)));
+      player.progressFrac = clamp(Number.isFinite(msg.progressFrac) ? msg.progressFrac : 0, 0, 1);
+      player.hasStartedLap = Boolean(msg.hasStartedLap);
+      if (typeof msg.bestLapMs === 'number' && Number.isFinite(msg.bestLapMs) && msg.bestLapMs > 1000) {
+        player.bestLapMs = msg.bestLapMs;
       }
-      if (typeof msg.seq === 'number' && msg.seq > player.lastSeq) {
-        player.inputQueue.set(msg.seq, sanitizeKartInput(msg));
-      }
-      if (player.inputQueue.size > 48) {
-        const keys = Array.from(player.inputQueue.keys()).sort((a, b) => a - b);
-        while (player.inputQueue.size > 32 && keys.length > 0) {
-          player.inputQueue.delete(keys.shift()!);
-        }
+
+      if (!player.finished && (msg.finished || player.lapNumber > this.settings.laps)) {
+        player.finished = true;
+        player.finishTimeMs = this.raceElapsedMs;
+        this.checkRaceFinished();
       }
     }
   }
 
+  private checkRaceFinished(): void {
+    const racers = Array.from(this.players.values());
+    const activeRacers = racers.filter((p) => p.connected || p.finished);
+    if (activeRacers.length === 0) return;
+    if (!activeRacers.every((p) => p.finished)) return;
+
+    const ranked = rankRacers(
+      racers.map((p) => ({
+        id: p.id,
+        name: p.name,
+        isPlayer: true,
+        kartId: p.kartId,
+        lapNumber: p.lapNumber,
+        progressFrac: p.progressFrac,
+        hasStartedLap: p.hasStartedLap,
+        raceStarted: true,
+        finished: p.finished,
+        finishTimeMs: p.finishTimeMs,
+        bestLapMs: p.bestLapMs,
+      }))
+    );
+    this.results = ranked.map((r) => ({
+      id: r.id,
+      name: r.name,
+      isBot: false,
+      kartId: r.kartId as KartClassId,
+      place: r.place,
+      finishTimeMs: r.finishTimeMs,
+      bestLapMs: r.bestLapMs,
+    }));
+    this.phase = 'results';
+    this.broadcastRoomState();
+  }
+
   private startMatch(): void {
-    this.world = this.buildWorld(this.settings);
     this.results = [];
     this.raceElapsedMs = 0;
+    this.serverTick = 0;
+    this.lastSnapshotMs = 0;
     this.phase = this.settings.trackId === 'proving-ground' ? 'racing' : 'countdown';
     this.countdownRemS = this.phase === 'countdown' ? 3.0 : 0;
 
-    const track =
-      this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
     let slot = 0;
     for (const p of this.players.values()) {
       p.slotIndex = slot++;
       const spawn = this.getSpawnPose(this.settings.trackId, p.kartId, p.slotIndex);
-      this.world.addKart({ id: p.id, kartId: p.kartId, pos: spawn.pos, yawRad: spawn.yawRad });
+      p.spawnPos = spawn.pos;
+      p.spawnYawRad = spawn.yawRad;
+      p.latestState = makeInitialQuantizedState(p.id, p.kartId, spawn.pos, spawn.yawRad);
+      p.lastStateSeq = 0;
+      p.lapNumber = 1;
+      p.progressFrac = 0;
+      p.hasStartedLap = false;
       p.finished = false;
       p.finishTimeMs = null;
-      p.latestInput = { ...ZERO_INPUT };
-      p.lastSeq = 0;
-      p.inputQueue.clear();
-      p.timer = track ? new RaceLapTimer(track) : null;
-      if (p.timer) {
-        p.timer.update(spawn.pos.x, spawn.pos.z, 0, undefined, spawn.pos.y);
-      }
+      p.bestLapMs = null;
 
       this.sendToPlayer(p, {
         type: 'welcome',
@@ -667,144 +734,82 @@ export class HostRoomEngine {
         spawnPos: spawn.pos,
         spawnYawRad: spawn.yawRad,
         isHost: p.id === this.hostId,
+        authoritativeLocal: true,
         phase: this.phase,
         settings: { ...this.settings },
       });
     }
 
     this.broadcastRoomState();
-    this.broadcastSnapshot(Date.now(), {});
+    this.broadcastSnapshot(Date.now());
   }
 
-  private startSimLoop(): void {
-    const TICK_MS = 1000 / 60;
-    const SNAP_INTERVAL_MS = 1000 / SNAPSHOT_RATE_HZ;
+  private startDirectorLoop(): void {
     let lastTime = performance.now();
-    let accum = 0;
 
-    const stepTick = () => {
-      if (this.disposed || !this.world) return;
+    const stepDirector = () => {
+      if (this.disposed) return;
       const now = performance.now();
-      accum = Math.min(accum + (now - lastTime), 80);
+      const dtSec = Math.min((now - lastTime) * 0.001, 0.1);
       lastTime = now;
 
-      while (accum >= TICK_MS) {
-        accum -= TICK_MS;
-        if (this.phase === 'lobby' || this.phase === 'results') {
-          continue;
+      if (this.phase === 'lobby' || this.phase === 'results') {
+        return;
+      }
+
+      if (this.phase === 'countdown') {
+        const prevCeil = Math.ceil(this.countdownRemS);
+        this.countdownRemS = Math.max(0, this.countdownRemS - dtSec);
+        const nextCeil = Math.ceil(this.countdownRemS);
+        if (this.countdownRemS <= 0) {
+          this.phase = 'racing';
+          this.broadcastRoomState();
+          this.broadcastSnapshot(Date.now());
+          return;
         }
-
-        const tickDt = 1 / 60;
-        if (this.phase === 'countdown') {
-          this.countdownRemS = Math.max(0, this.countdownRemS - tickDt);
-          if (this.countdownRemS <= 0) {
-            this.phase = 'racing';
-            this.broadcastRoomState();
-          }
-        } else {
-          this.raceElapsedMs += tickDt * 1000;
+        if (nextCeil !== prevCeil) {
+          this.broadcastSnapshot(Date.now());
         }
+        return;
+      }
 
-        const inputs: Record<string, KartInput> = {};
-        const ackSeqs: Record<string, number> = {};
-        for (const p of this.players.values()) {
-          const nextSeq = p.lastSeq + 1;
-          const queued = p.inputQueue.get(nextSeq);
-          if (queued) {
-            p.inputQueue.delete(nextSeq);
-            p.latestInput = queued;
-            p.lastSeq = nextSeq;
-          } else if (p.inputQueue.size >= 3) {
-            const keys = Array.from(p.inputQueue.keys()).sort((a, b) => a - b);
-            const firstKey = keys[0];
-            if (firstKey !== undefined) {
-              p.latestInput = p.inputQueue.get(firstKey)!;
-              p.inputQueue.delete(firstKey);
-              p.lastSeq = firstKey;
-            }
-          }
-          inputs[p.id] =
-            this.phase === 'countdown'
-              ? { throttle: 0, brake: 0.5, steer: 0, shiftUp: false, shiftDown: false }
-              : p.latestInput;
-          ackSeqs[p.id] = p.lastSeq;
-        }
+      this.raceElapsedMs += dtSec * 1000;
+      this.serverTick += 1;
 
-        this.world.step(inputs, FIXED_DT);
-        this.world.step(inputs, FIXED_DT);
-        this.serverTick += 1;
-
-        const track =
-          this.settings.trackId === 'proving-ground' ? null : getTrackById(this.settings.trackId);
-        if (this.phase === 'racing' && track) {
-          for (const p of this.players.values()) {
-            const pose = this.world.getKartPose(p.id);
-            if (pose && p.timer && !p.finished) {
-              p.timer.update(pose.pos.x, pose.pos.z, tickDt, undefined, pose.pos.y);
-              if (p.timer.state.lapNumber > this.settings.laps) {
-                p.finished = true;
-                p.finishTimeMs = this.raceElapsedMs;
-              }
-            }
-          }
-
-          const allFinished =
-            this.players.size > 0 && Array.from(this.players.values()).every((p) => p.finished);
-          if (allFinished) {
-            const ranked = rankRacers(
-              Array.from(this.players.values()).map((p) => ({
-                id: p.id,
-                name: p.name,
-                isPlayer: true,
-                kartId: p.kartId,
-                lapNumber: p.timer?.state.lapNumber ?? 1,
-                progressFrac: p.timer?.state.progressFrac ?? 0,
-                hasStartedLap: p.timer?.state.hasStartedLap ?? true,
-                raceStarted: true,
-                finished: p.finished,
-                finishTimeMs: p.finishTimeMs,
-                bestLapMs: p.timer?.state.bestLapMs ?? null,
-              }))
-            );
-            this.results = ranked.map((r) => ({
-              id: r.id,
-              name: r.name,
-              isBot: false,
-              kartId: r.kartId as KartClassId,
-              place: r.place,
-              finishTimeMs: r.finishTimeMs,
-              bestLapMs: r.bestLapMs,
-            }));
-            this.phase = 'results';
-            this.broadcastRoomState();
-          }
-        }
-
-        const wallMs = Date.now();
-        if (wallMs - this.lastSnapshotMs >= SNAP_INTERVAL_MS) {
-          this.broadcastSnapshot(wallMs, ackSeqs);
-        }
+      const hasRelayGuest = Array.from(this.players.values()).some(
+        (p) => !p.isLocalHost && p.transport === 'relay'
+      );
+      const targetHz = hasRelayGuest
+        ? this.players.size >= 4
+          ? 16
+          : 20
+        : SNAPSHOT_RATE_HZ;
+      const intervalMs = 1000 / targetHz;
+      const wallMs = Date.now();
+      if (wallMs - this.lastSnapshotMs >= intervalMs) {
+        this.broadcastSnapshot(wallMs);
       }
     };
 
     try {
       const worker = new Worker(new URL('./hostTickWorker.ts', import.meta.url), { type: 'module' });
       this.tickWorker = worker;
-      worker.onmessage = stepTick;
-      worker.postMessage({ cmd: 'start', intervalMs: 12 });
+      worker.onmessage = stepDirector;
+      worker.postMessage({ cmd: 'start', intervalMs: 16 });
     } catch {
-      this.loopTimer = window.setInterval(stepTick, 8);
+      this.loopTimer = window.setInterval(stepDirector, 16);
     }
   }
 
-  private broadcastSnapshot(wallMs: number, ackSeqs: Record<string, number>): void {
-    if (!this.world) return;
+  private broadcastSnapshot(wallMs: number): void {
     this.lastSnapshotMs = wallMs;
-    const karts = [];
+    const karts: QuantizedKartState[] = [];
+    const ackSeqs: Record<string, number> = {};
     for (const p of this.players.values()) {
-      const snap = this.world.getKartState(p.id);
-      if (snap) karts.push(packKartState(p.id, p.kartId, snap));
+      karts.push(p.latestState);
+      ackSeqs[p.id] = p.lastStateSeq;
     }
+
     const msg: ServerToClientMsg = {
       type: 'snapshot',
       serverTick: this.serverTick,
