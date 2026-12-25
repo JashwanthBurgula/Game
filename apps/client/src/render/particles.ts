@@ -257,13 +257,13 @@ export class KartParticleSystem {
       }
     }
 
-    // Subtle sunlit exhaust wisp when high-revving on non-electric karts
-    if (tel.rpm > 5200 && Math.random() > 0.78) {
-      this.tmpWorldW.set(0.18, 0.16, 0.78).applyQuaternion(kartQuat).add(kartPos);
+    // Subtle sunlit exhaust wisp at high RPM (kept compact so Chase cam view stays crystal clear)
+    if (tel.rpm > 6200 && Math.random() > 0.85) {
+      this.tmpWorldW.set(0.16, 0.14, 0.78).applyQuaternion(kartQuat).add(kartPos);
       this.tmpUpVel
-        .set((Math.random() - 0.5) * 0.35, 0.32 + Math.random() * 0.3, 1.1 + Math.random() * 0.6)
+        .set((Math.random() - 0.5) * 0.25, 0.22 + Math.random() * 0.2, 0.6 + Math.random() * 0.4)
         .applyQuaternion(kartQuat);
-      this.emit(this.tmpWorldW, this.tmpUpVel, '#cbd5e1', 0.48, 0.18, 0.75, 0);
+      this.emit(this.tmpWorldW, this.tmpUpVel, '#cbd5e1', 0.36, 0.10, 0.34, 0);
       emitted = true;
     }
 

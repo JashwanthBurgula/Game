@@ -314,7 +314,7 @@ export function createKartVisualRig(
       });
 
   if (!ghost && primaryMat instanceof THREE.MeshPhysicalMaterial) {
-    applyClearcoatFlakeShader(primaryMat, { flakeScale: 96.0, flakeStrength: 0.22 });
+    applyClearcoatFlakeShader(primaryMat, { flakeScale: 165.0, flakeStrength: 0.065 });
   }
 
   const secondaryMat = ghost

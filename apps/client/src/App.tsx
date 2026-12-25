@@ -45,7 +45,7 @@ import { buildProceduralEnvMap } from './render/envMap.js';
 import { DynamicReflectionProbe } from './render/dynamicReflections.js';
 import { createKartVisualRig, type KartVisualRig } from './render/kartMesh.js';
 import { KartParticleSystem } from './render/particles.js';
-import { CinematicPostPipeline, type HeatEmitterSample } from './render/postFx.js';
+import { CinematicPostPipeline } from './render/postFx.js';
 import { buildProvingGround, provingGroundSurfaceQuery } from './render/provingGround.js';
 import { buildTrackScene, type TrackSceneHandle } from './render/trackScene.js';
 import {
@@ -1496,54 +1496,16 @@ export const App: React.FC = () => {
           rig.setDynamicEnvMap(dynReflect.texture);
         }
 
-        // Features 8, 9, 10: Cinematic PostFX (Heat Haze + God Rays + Per-Object Motion Blur)
+        // Feature 9: Clean Cinematic PostFX (God Rays + ACES output; zero kart distortion or smear)
         const sunDir = trackHandleRef.current?.sunDir ?? new THREE.Vector3(0.55, 0.45, 0.65).normalize();
         const isHighFx = qualityRef.current === 'high' && postFx !== null;
         if (isHighFx && postFx) {
-          const heatEmitters: HeatEmitterSample[] = [];
-          if (rig && tel) {
-            const exhaustWorld = rig.exhaustLocalPos.clone().applyQuaternion(qInterp).add(pInterp);
-            const heatPower = tel.nitroActive
-              ? 1.35
-              : tel.rpm > cfg.redlineRpm * 0.72
-                ? 0.52
-                : tel.speedKmh > 5
-                  ? 0.22
-                  : 0.1;
-            heatEmitters.push({ worldPos: exhaustWorld, intensity: heatPower });
-          }
-          // Include closest visible rival ahead so exhaust shimmer appears behind ahead karts too
-          let bestAheadDist = 24;
-          let aheadWorld: THREE.Vector3 | null = null;
-          for (const ai of aiRacersRef.current) {
-            const d = ai.rig.root.position.distanceTo(pInterp);
-            if (d > 1.2 && d < bestAheadDist) {
-              bestAheadDist = d;
-              aheadWorld = ai.rig.exhaustLocalPos.clone().applyQuaternion(ai.rig.root.quaternion).add(ai.rig.root.position);
-            }
-          }
-          for (const [, rem] of remoteRigsRef.current) {
-            const d = rem.rig.root.position.distanceTo(pInterp);
-            if (d > 1.2 && d < bestAheadDist) {
-              bestAheadDist = d;
-              aheadWorld = rem.rig.exhaustLocalPos.clone().applyQuaternion(rem.rig.root.quaternion).add(rem.rig.root.position);
-            }
-          }
-          if (aheadWorld) {
-            heatEmitters.push({ worldPos: aheadWorld, intensity: 0.65 });
-          }
-
           postFx.render({
             renderer,
             scene,
             camera,
-            heroRoot: rig?.root ?? null,
             sunDir,
-            speedKmh: tel?.speedKmh ?? 0,
-            timeSec: now * 0.001,
-            dryWeather: weatherRef.current === 'dry',
             indoor: trackIdRef.current === 'neon-warehouse',
-            heatEmitters,
           });
         } else {
           renderer.render(scene, camera);

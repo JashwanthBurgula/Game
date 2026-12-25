@@ -81,8 +81,8 @@ export function applyClearcoatFlakeShader(
   mat: THREE.MeshPhysicalMaterial,
   opts?: { flakeScale?: number; flakeStrength?: number }
 ): void {
-  const flakeScale = opts?.flakeScale ?? 92.0;
-  const flakeStrength = opts?.flakeStrength ?? 0.24;
+  const flakeScale = opts?.flakeScale ?? 165.0;
+  const flakeStrength = opts?.flakeStrength ?? 0.065;
 
   chainOnBeforeCompile(mat, 'clearcoat-flake-v1', (shader) => {
     shader.uniforms.uFlakeScale = { value: flakeScale };
