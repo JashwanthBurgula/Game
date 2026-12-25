@@ -1,17 +1,32 @@
 import * as THREE from 'three';
+import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { add3, scale3, type CompiledTrack, type WeatherCondition } from '@apex/shared';
 import { getGlowSpriteTexture } from './kartMesh.js';
+import {
+  createScannedBoulderGeometry,
+  createScannedTreeGeometries,
+  getScannedAssetPack,
+} from './scannedAssets.js';
+import {
+  applyLeafTranslucencyShader,
+  applyRoadParallaxOcclusionShader,
+  setupCsmMaterialSafe,
+} from './shaders.js';
 import { createProvingTextures } from './textures.js';
 
 export interface TrackSceneOptions {
   weather?: WeatherCondition;
+  camera?: THREE.PerspectiveCamera;
+  csmEnabled?: boolean;
 }
 
 export interface TrackSceneHandle {
   group: THREE.Group;
   racingLineMesh: THREE.Mesh;
   sunLight: THREE.DirectionalLight;
+  csm: CSM | null;
+  sunDir: THREE.Vector3;
   updateSunTarget(x: number, z: number): void;
   setRacingLineVisible(visible: boolean): void;
   setStartLights(redCount: number, greenGo: boolean): void;
@@ -293,10 +308,13 @@ export function buildTrackScene(
   scene.add(group);
 
   const tex = createProvingTextures();
+  const scanned = getScannedAssetPack();
   tex.asphaltMap.repeat.set(1, 1);
   tex.asphaltBump.repeat.set(1, 1);
   tex.grassMap.repeat.set(45, 45);
   tex.kerbMap.repeat.set(1, 1);
+
+  const sunDir = new THREE.Vector3(0.55, theme === 'harbor' ? 0.16 : 0.34, 0.65).normalize();
 
   // Theme & Weather-Calibrated Sky / Atmospheric Fog
   const bgHex = isIndoor
@@ -345,7 +363,7 @@ export function buildTrackScene(
       uniforms: {
         topColor: { value: new THREE.Color(topCol) },
         horizonColor: { value: new THREE.Color(horCol) },
-        sunDir: { value: new THREE.Vector3(0.55, theme === 'harbor' ? 0.16 : 0.34, 0.65).normalize() },
+        sunDir: { value: sunDir.clone() },
       },
       vertexShader: `
         varying vec3 vWorldPos;
@@ -387,12 +405,36 @@ export function buildTrackScene(
   );
   group.add(hemi);
 
-  const sunLight = new THREE.DirectionalLight(
-    isIndoor ? '#e0f2fe' : theme === 'harbor' ? '#fdba74' : '#fff2d6',
-    isIndoor ? 1.85 : weather === 'wet' ? 1.9 : 2.7
-  );
+  const sunColorHex = isIndoor ? '#e0f2fe' : theme === 'harbor' ? '#fdba74' : '#fff2d6';
+  const sunIntensity = isIndoor ? 1.85 : weather === 'wet' ? 1.9 : 2.7;
+
+  // Feature 6: Cascaded Shadow Maps (3 cascades: near kart + mid kerbs + far grandstands/trees)
+  let csm: CSM | null = null;
+  if (options?.camera && (options?.csmEnabled ?? true)) {
+    csm = new CSM({
+      maxFar: 135,
+      cascades: 3,
+      mode: 'practical',
+      parent: group,
+      shadowMapSize: 1024,
+      lightDirection: sunDir.clone().negate(),
+      lightIntensity: sunIntensity,
+      lightNear: 1,
+      lightFar: 260,
+      lightMargin: 80,
+      camera: options.camera,
+    });
+    csm.fade = true;
+    for (const cl of csm.lights) {
+      cl.color.set(sunColorHex);
+      cl.shadow.bias = -0.0004;
+      cl.shadow.normalBias = 0.025;
+    }
+  }
+
+  const sunLight = new THREE.DirectionalLight(sunColorHex, csm ? 0.0 : sunIntensity);
   sunLight.position.set(55, 72, 45);
-  sunLight.castShadow = true;
+  sunLight.castShadow = !csm;
   sunLight.shadow.mapSize.set(1024, 1024);
   sunLight.shadow.camera.near = 10;
   sunLight.shadow.camera.far = 150;
@@ -401,15 +443,24 @@ export function buildTrackScene(
   sunLight.shadow.camera.top = 32;
   sunLight.shadow.camera.bottom = -32;
   sunLight.shadow.bias = -0.0005;
-  group.add(sunLight);
-  group.add(sunLight.target);
+  if (!csm) {
+    group.add(sunLight);
+    group.add(sunLight.target);
+  }
+
+  const regCsm = <T extends THREE.Material>(m: T): T => {
+    setupCsmMaterialSafe(csm, m);
+    return m;
+  };
 
   // 1. Biome Surrounding Floor (Indoor Concrete / Bay Water + Grass / Forest Hills)
   const terrainGeo = new THREE.PlaneGeometry(980, 980);
   terrainGeo.rotateX(-Math.PI * 0.5);
-  const terrainMat = isIndoor
-    ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.15 })
-    : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.94, metalness: 0.02 });
+  const terrainMat = regCsm(
+    isIndoor
+      ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.55, metalness: 0.15 })
+      : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.94, metalness: 0.02 })
+  );
   const terrain = new THREE.Mesh(terrainGeo, terrainMat);
   terrain.position.set(60, isIndoor ? -0.08 : theme === 'ridgeline' ? -2.2 : -0.22, 10);
   terrain.receiveShadow = true;
@@ -496,7 +547,7 @@ export function buildTrackScene(
   }
 
   // 2. Painted Asphalt Runoff Aprons (shoulder-only strips -> cuts center-screen PBR overdraw by 3x)
-  const greenApronMat = new THREE.MeshStandardMaterial({
+  const greenApronMat = regCsm(new THREE.MeshStandardMaterial({
     color:
       theme === 'warehouse'
         ? '#0284c7'
@@ -507,7 +558,7 @@ export function buildTrackScene(
             : '#0f9d58',
     roughness: weather === 'wet' ? 0.35 : 0.72,
     metalness: 0.08,
-  });
+  }));
   const apronGeos: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const g = buildRibbonGeometry(
@@ -530,9 +581,11 @@ export function buildTrackScene(
   }
 
   // Outer shoulder runoff ribbons (side-only strips outside painted apron)
-  const runoffMat = isIndoor
-    ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.7 })
-    : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 });
+  const runoffMat = regCsm(
+    isIndoor
+      ? new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.7 })
+      : new THREE.MeshStandardMaterial({ map: tex.grassMap, roughness: 0.92 })
+  );
   const runoffGeos: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const g = buildRibbonGeometry(
@@ -554,25 +607,29 @@ export function buildTrackScene(
     group.add(runoffMesh);
   }
 
-  // 3. Main Asphalt Road + Rubberized Dark Racing Groove
+  // 3. Main Asphalt Road with Photo-Scanned Aggregate + Parallax Occlusion Mapping (POM)
   const roadGeo = buildRibbonGeometry(
     track,
     (i) => {
       const hw = track.samples[i]!.widthM * 0.5;
       return [-hw, hw, 0.0];
     },
-    2,
-    180
+    4,
+    240
   );
-  const roadMesh = new THREE.Mesh(
-    roadGeo,
-    new THREE.MeshStandardMaterial({
-      map: tex.asphaltMap,
-      color: weather === 'wet' ? '#94a3b8' : '#ffffff',
-      roughness: weather === 'wet' ? 0.24 : weather === 'damp' ? 0.46 : 0.72,
-      metalness: weather === 'wet' ? 0.26 : 0.07,
-    })
-  );
+  const roadMat = new THREE.MeshStandardMaterial({
+    map: scanned.asphaltAlbedo,
+    roughnessMap: scanned.asphaltRoughness,
+    color: weather === 'wet' ? '#94a3b8' : '#ffffff',
+    roughness: weather === 'wet' ? 0.24 : weather === 'damp' ? 0.46 : 0.78,
+    metalness: weather === 'wet' ? 0.26 : 0.08,
+  });
+  applyRoadParallaxOcclusionShader(roadMat, scanned.asphaltHeight, {
+    scale: 0.036,
+    wet: weather === 'wet',
+  });
+  regCsm(roadMat);
+  const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
@@ -598,7 +655,7 @@ export function buildTrackScene(
   group.add(grooveMesh);
 
   // 4. Crisp White Track Edge Lines (merged into 1 draw call)
-  const whiteLineMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 });
+  const whiteLineMat = regCsm(new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.45 }));
   const lineGeos: THREE.BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const lineGeo = buildRibbonGeometry(
@@ -621,7 +678,7 @@ export function buildTrackScene(
   }
 
   // 5. 3D FIA Kerbs (merged into 1 draw call) + Apex Cones (1 InstancedMesh)
-  const kerbMat = new THREE.MeshStandardMaterial({ map: tex.kerbMap, roughness: 0.58 });
+  const kerbMat = regCsm(new THREE.MeshStandardMaterial({ map: tex.kerbMap, roughness: 0.58 }));
   const n = track.samples.length;
   const kerbGeos: THREE.BufferGeometry[] = [];
   const conePositions: THREE.Vector3[] = [];
@@ -696,12 +753,12 @@ export function buildTrackScene(
   }
 
   // 6. Continuous Sponsor Barrier Walls + Chain-Link Catch Fencing (static, zero shadow casting overhead)
-  const wallMat = new THREE.MeshStandardMaterial({
+  const wallMat = regCsm(new THREE.MeshStandardMaterial({
     map: makeSponsorWallTexture(),
     roughness: 0.45,
     metalness: 0.1,
     side: THREE.DoubleSide,
-  });
+  }));
   const fenceMat = new THREE.MeshBasicMaterial({
     map: makeFenceTexture(),
     transparent: true,
@@ -1029,26 +1086,36 @@ export function buildTrackScene(
   addBrakeBoards(0.14);
   addBrakeBoards(0.70);
 
-  // 14. Multi-Canopy Organic Trees surrounding outdoor venues (placed outside barriers)
+  // 14. Feature 1 & 5: Photo-Scanned Trees (with Leaf Translucency) & Photo-Scanned Boulders
   if (!isIndoor) {
     const treeCount = theme === 'ridgeline' ? 140 : 96;
-    const trunkGeo = new THREE.CylinderGeometry(0.24, 0.36, 3.0, 6);
-    const canopyGeo = new THREE.IcosahedronGeometry(2.2, 0);
-    const trunks = new THREE.InstancedMesh(
-      trunkGeo,
-      new THREE.MeshStandardMaterial({ color: '#5c4033', roughness: 0.9 }),
-      treeCount
+    const { trunkGeo, canopyGeo } = createScannedTreeGeometries();
+    const trunkMat = regCsm(
+      new THREE.MeshStandardMaterial({
+        map: scanned.barkAlbedo,
+        normalMap: scanned.barkNormal,
+        normalScale: new THREE.Vector2(1.1, 1.1),
+        roughness: 0.92,
+      })
     );
-    const crownsA = new THREE.InstancedMesh(
-      canopyGeo,
-      new THREE.MeshStandardMaterial({ color: theme === 'ridgeline' ? '#14532d' : '#15803d', roughness: 0.82 }),
-      treeCount
-    );
-    const crownsB = new THREE.InstancedMesh(
-      canopyGeo,
-      new THREE.MeshStandardMaterial({ color: '#22c55e', roughness: 0.85 }),
-      treeCount
-    );
+    const canopyMat = new THREE.MeshStandardMaterial({
+      map: scanned.leafAlbedo,
+      color: theme === 'ridgeline' ? '#bbf7d0' : '#ffffff',
+      alphaTest: 0.42,
+      side: THREE.DoubleSide,
+      roughness: 0.72,
+      metalness: 0.04,
+    });
+    applyLeafTranslucencyShader(canopyMat, sunDir, sunColorHex);
+    regCsm(canopyMat);
+
+    const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, treeCount);
+    const crowns = new THREE.InstancedMesh(canopyGeo, canopyMat, treeCount);
+    trunks.castShadow = true;
+    trunks.receiveShadow = true;
+    crowns.castShadow = true;
+    crowns.receiveShadow = true;
+
     let tPlaced = 0;
     let seed = 4242;
     const rand = () => {
@@ -1062,36 +1129,80 @@ export function buildTrackScene(
       const tz = -210 + rand() * 430;
       const proj = track.projectPoint(tx, tz);
       if (Math.abs(proj.lateralOffsetM) > proj.widthM * 0.5 + 15) {
-        const sc = 0.85 + rand() * 0.75;
+        const sc = 0.88 + rand() * 0.82;
         const groundY = theme === 'ridgeline' ? Math.max(-1.8, proj.sample.pos.y - 0.6) : -0.15;
-        dummy.position.set(tx, groundY + 1.4 * sc, tz);
-        dummy.scale.setScalar(sc);
+        dummy.position.set(tx, groundY, tz);
+        dummy.rotation.set((rand() - 0.5) * 0.06, rand() * Math.PI * 2, (rand() - 0.5) * 0.06);
+        dummy.scale.set(sc, sc * (0.9 + rand() * 0.28), sc);
         dummy.updateMatrix();
         trunks.setMatrixAt(tPlaced, dummy.matrix);
-
-        dummy.position.set(tx, groundY + 3.8 * sc, tz);
-        dummy.scale.set(sc * 1.1, sc * 1.25, sc * 1.1);
-        dummy.updateMatrix();
-        crownsA.setMatrixAt(tPlaced, dummy.matrix);
-
-        dummy.position.set(tx + 0.9 * sc, groundY + 4.9 * sc, tz - 0.6 * sc);
-        dummy.scale.setScalar(sc * 0.8);
-        dummy.updateMatrix();
-        crownsB.setMatrixAt(tPlaced, dummy.matrix);
+        crowns.setMatrixAt(tPlaced, dummy.matrix);
         tPlaced++;
       }
     }
     trunks.count = tPlaced;
-    crownsA.count = tPlaced;
-    crownsB.count = tPlaced;
+    crowns.count = tPlaced;
     group.add(trunks);
-    group.add(crownsA);
-    group.add(crownsB);
+    group.add(crowns);
+
+    // Photo-Scanned Mossy Cliff Boulders & Trackside Rocks
+    const rockCount = theme === 'ridgeline' ? 84 : 48;
+    const boulderGeoA = createScannedBoulderGeometry(19, 1.5);
+    const boulderGeoB = createScannedBoulderGeometry(73, 1.15);
+    const rockMat = regCsm(
+      new THREE.MeshStandardMaterial({
+        map: scanned.rockAlbedo,
+        normalMap: scanned.rockNormal,
+        normalScale: new THREE.Vector2(1.3, 1.3),
+        roughness: 0.88,
+        metalness: 0.06,
+      })
+    );
+    const rocksA = new THREE.InstancedMesh(boulderGeoA, rockMat, rockCount);
+    const rocksB = new THREE.InstancedMesh(boulderGeoB, rockMat, rockCount);
+    rocksA.castShadow = true;
+    rocksA.receiveShadow = true;
+    rocksB.castShadow = true;
+    rocksB.receiveShadow = true;
+
+    let rPlacedA = 0;
+    let rPlacedB = 0;
+    for (let attempt = 0; attempt < 900 && (rPlacedA < rockCount || rPlacedB < rockCount); attempt++) {
+      const rx = minForestX + rand() * 310;
+      const rz = -210 + rand() * 430;
+      const proj = track.projectPoint(rx, rz);
+      const absLat = Math.abs(proj.lateralOffsetM);
+      if (absLat > proj.widthM * 0.5 + 8.5 && absLat < proj.widthM * 0.5 + 52) {
+        const sc = 0.65 + rand() * 1.45;
+        const groundY = theme === 'ridgeline' ? Math.max(-1.8, proj.sample.pos.y - 0.5) : -0.25;
+        dummy.position.set(rx, groundY + 0.35 * sc, rz);
+        dummy.rotation.set(rand() * 0.35, rand() * Math.PI * 2, rand() * 0.35);
+        dummy.scale.set(sc * (0.9 + rand() * 0.4), sc * 0.72, sc * (0.9 + rand() * 0.4));
+        dummy.updateMatrix();
+        if (attempt % 2 === 0 && rPlacedA < rockCount) {
+          rocksA.setMatrixAt(rPlacedA++, dummy.matrix);
+        } else if (rPlacedB < rockCount) {
+          rocksB.setMatrixAt(rPlacedB++, dummy.matrix);
+        }
+      }
+    }
+    rocksA.count = rPlacedA;
+    rocksB.count = rPlacedB;
+    group.add(rocksA);
+    group.add(rocksB);
+  }
+
+  const csmKeepDynamic = new Set<THREE.Object3D>();
+  if (csm) {
+    for (const l of csm.lights) {
+      csmKeepDynamic.add(l);
+      csmKeepDynamic.add(l.target);
+    }
   }
 
   // Disable per-frame matrix recomputation for all static track scenery!
   group.traverse((obj) => {
-    if (obj !== sunLight && obj !== sunLight.target) {
+    if (obj !== sunLight && obj !== sunLight.target && !csmKeepDynamic.has(obj)) {
       obj.matrixAutoUpdate = false;
       obj.updateMatrix();
     }
@@ -1101,12 +1212,18 @@ export function buildTrackScene(
     group,
     racingLineMesh,
     sunLight,
+    csm,
+    sunDir,
     updateSunTarget(x: number, z: number) {
-      const sx = Math.round(x * 2) * 0.5;
-      const sz = Math.round(z * 2) * 0.5;
-      sunLight.position.set(sx + 48, 66, sz + 38);
-      sunLight.target.position.set(sx, 0, sz);
-      sunLight.target.updateMatrixWorld();
+      if (csm) {
+        csm.update();
+      } else {
+        const sx = Math.round(x * 2) * 0.5;
+        const sz = Math.round(z * 2) * 0.5;
+        sunLight.position.set(sx + 48, 66, sz + 38);
+        sunLight.target.position.set(sx, 0, sz);
+        sunLight.target.updateMatrixWorld();
+      }
     },
     setRacingLineVisible(visible: boolean) {
       racingLineMesh.visible = visible;
@@ -1136,6 +1253,9 @@ export function buildTrackScene(
       }
     },
     dispose() {
+      if (csm) {
+        csm.dispose();
+      }
       group.traverse((obj) => {
         if ((obj as THREE.Mesh).geometry) {
           (obj as THREE.Mesh).geometry.dispose();

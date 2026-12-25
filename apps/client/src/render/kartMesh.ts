@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { CSM } from 'three/examples/jsm/csm/CSM.js';
 import type { KartConfig, KartTelemetry } from '@apex/shared';
+import { getScannedAssetPack } from './scannedAssets.js';
+import { applyClearcoatFlakeShader, setupCsmMaterialSafe } from './shaders.js';
 
 export interface DashDisplayData {
   lapText: string;
@@ -19,9 +22,12 @@ export interface KartVisualRig {
   wheelMeshRR: THREE.Group;
   driverHeadGroup: THREE.Group;
   wheelLocalOffsets: [THREE.Vector3, THREE.Vector3, THREE.Vector3, THREE.Vector3];
+  exhaustLocalPos: THREE.Vector3;
   updateFromTelemetry(tel: KartTelemetry, config: KartConfig, dash?: DashDisplayData): void;
   setHeadVisible(visible: boolean): void;
   setNameplate(name: string, accentHex?: string): void;
+  setDynamicEnvMap(env: THREE.Texture | null): void;
+  bindCsm(csm: CSM | null): void;
 }
 
 let cachedCarbonTex: THREE.CanvasTexture | null = null;
@@ -292,38 +298,53 @@ export function createKartVisualRig(
   const livery = config.liveries[liveryIndex] ?? config.liveries[0]!;
   const root = new THREE.Group();
 
-  // Fast glossy Standard PBR (envMap reflections without heavy clearcoat/transmission double-pass!)
+  const scanned = getScannedAssetPack();
+
+  // Feature 2 & 3: Clearcoat Flake Shader + Dynamic EnvMap Reflection Materials
   const primaryMat = ghost
     ? new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.35 })
-    : new THREE.MeshStandardMaterial({
+    : new THREE.MeshPhysicalMaterial({
         color: livery.primaryHex,
-        roughness: 0.20,
-        metalness: 0.32,
-        envMapIntensity: 1.35,
+        roughness: 0.22,
+        metalness: 0.44,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.055,
+        reflectivity: 0.95,
+        envMapIntensity: 1.75,
       });
+
+  if (!ghost && primaryMat instanceof THREE.MeshPhysicalMaterial) {
+    applyClearcoatFlakeShader(primaryMat, { flakeScale: 96.0, flakeStrength: 0.22 });
+  }
 
   const secondaryMat = ghost
     ? new THREE.MeshBasicMaterial({ color: '#0284c7', transparent: true, opacity: 0.3 })
     : new THREE.MeshStandardMaterial({
         color: livery.secondaryHex,
         map: getCarbonTexture(),
-        roughness: 0.38,
-        metalness: 0.38,
+        normalMap: scanned.carbonNormal,
+        normalScale: new THREE.Vector2(0.45, 0.45),
+        roughness: 0.34,
+        metalness: 0.42,
+        envMapIntensity: 1.25,
       });
 
   const accentMat = ghost
     ? new THREE.MeshBasicMaterial({ color: '#7dd3fc', transparent: true, opacity: 0.4 })
-    : new THREE.MeshStandardMaterial({
+    : new THREE.MeshPhysicalMaterial({
         color: livery.accentHex,
-        roughness: 0.24,
-        metalness: 0.45,
-        envMapIntensity: 1.2,
+        roughness: 0.20,
+        metalness: 0.52,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.07,
+        envMapIntensity: 1.5,
       });
 
   const steelMat = new THREE.MeshStandardMaterial({
     color: '#cbd5e1',
-    roughness: 0.18,
-    metalness: 0.92,
+    roughness: 0.16,
+    metalness: 0.94,
+    envMapIntensity: 1.65,
     transparent: ghost,
     opacity: ghost ? 0.3 : 1,
   });
@@ -445,9 +466,44 @@ export function createKartVisualRig(
   pushTransformed(primaryBucket, noseGeo, 0, floorY + 0.03, frontZ + 0.02, 0.08);
   noseGeo.dispose();
 
-  const lipGeo = new THREE.BoxGeometry(0.42, 0.038, 0.14);
-  pushTransformed(secondaryBucket, lipGeo, 0, floorY + 0.032, frontZ - 0.37);
+  const lipGeo = new THREE.BoxGeometry(0.46, 0.032, 0.16);
+  pushTransformed(secondaryBucket, lipGeo, 0, floorY + 0.028, frontZ - 0.38);
   lipGeo.dispose();
+
+  // Detailed Aero Front Splitter Canards + Center Nose Fin + Carbon Side Skirts + Rear Diffuser Strakes
+  if (!ghost) {
+    const canardGeo = new THREE.BoxGeometry(0.018, 0.088, 0.15);
+    for (const side of [-1, 1]) {
+      pushTransformed(accentBucket, canardGeo, side * 0.24, floorY + 0.068, frontZ - 0.36, 0.06, side * 0.12);
+    }
+    canardGeo.dispose();
+
+    const splitterVane = new THREE.BoxGeometry(0.56, 0.016, 0.12);
+    pushTransformed(secondaryBucket, splitterVane, 0, floorY + 0.02, frontZ - 0.41);
+    splitterVane.dispose();
+
+    const skirtGeo = new THREE.BoxGeometry(0.024, 0.042, 0.76);
+    for (const side of [-1, 1]) {
+      pushTransformed(secondaryBucket, skirtGeo, side * (config.rearTrackM * 0.45), floorY + 0.022, 0.02);
+    }
+    skirtGeo.dispose();
+
+    // Multi-strake Rear Aero Diffuser + Louvered Cooling Vents
+    const strakeGeo = new THREE.BoxGeometry(0.016, 0.085, 0.22);
+    for (const sx of [-0.16, -0.06, 0.06, 0.16]) {
+      pushTransformed(secondaryBucket, strakeGeo, sx, floorY + 0.035, rearZ + 0.22, -0.14);
+    }
+    strakeGeo.dispose();
+
+    const diffuserFloor = new THREE.BoxGeometry(0.42, 0.018, 0.24);
+    pushTransformed(secondaryBucket, diffuserFloor, 0, floorY + 0.065, rearZ + 0.22, -0.14);
+    diffuserFloor.dispose();
+
+    // Sculpted Roll-Hoop Airbox Snorkel behind driver helmet
+    const airbox = new THREE.ConeGeometry(0.095, 0.28, 6);
+    pushTransformed(primaryBucket, airbox, 0, floorY + 0.56, 0.28, Math.PI * 0.42);
+    airbox.dispose();
+  }
 
   const trimGeo = new THREE.BoxGeometry(0.26, 0.02, 0.16);
   pushTransformed(accentBucket, trimGeo, 0, floorY + 0.132, frontZ - 0.15, 0.08);
@@ -565,9 +621,13 @@ export function createKartVisualRig(
   finalizeMerged(steelBucket, steelMat, bodyOrigin, false);
   finalizeMerged(suitBucket, suitMat, bodyOrigin, false);
 
-  // Rear Rain / Brake Light + Additive Halo Sprite
+  // Rear Rain / Brake Light + Additive Halo Sprite + Dual Heat/Nitro Exhaust Flame Cones
   let brakeMat: THREE.MeshStandardMaterial | null = null;
   let brakeGlow: THREE.Sprite | null = null;
+  let flameMat: THREE.MeshBasicMaterial | null = null;
+  let flameGroup: THREE.Group | null = null;
+  const exhaustLocalPos = new THREE.Vector3(0, floorY + 0.21, rearZ + 0.38);
+
   if (!ghost) {
     brakeMat = new THREE.MeshStandardMaterial({
       color: '#ef4444',
@@ -591,6 +651,36 @@ export function createKartVisualRig(
     brakeGlow.scale.set(0.28, 0.28, 1);
     brakeGlow.position.set(0, floorY + 0.145, rearZ + 0.31);
     bodyOrigin.add(brakeGlow);
+
+    // Twin Titanium Exhaust Tips + Dynamic Exhaust/Nitro Flame Cones for Heat Haze Visual Anchor
+    const pipeGeo = new THREE.CylinderGeometry(0.028, 0.032, 0.16, 10);
+    pipeGeo.rotateX(Math.PI * 0.5);
+    for (const px of [-0.09, 0.09]) {
+      const tip = new THREE.Mesh(pipeGeo, steelMat);
+      tip.position.set(px, floorY + 0.17, rearZ + 0.31);
+      bodyOrigin.add(tip);
+    }
+    pipeGeo.dispose();
+
+    flameMat = new THREE.MeshBasicMaterial({
+      color: '#38bdf8',
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    flameGroup = new THREE.Group();
+    flameGroup.position.set(0, floorY + 0.17, rearZ + 0.39);
+    const coneGeo = new THREE.ConeGeometry(0.034, 0.36, 10);
+    coneGeo.rotateX(Math.PI * 0.5);
+    coneGeo.translate(0, 0, 0.16);
+    for (const px of [-0.09, 0.09]) {
+      const cone = new THREE.Mesh(coneGeo, flameMat);
+      cone.position.set(px, 0, 0);
+      flameGroup.add(cone);
+    }
+    coneGeo.dispose();
+    bodyOrigin.add(flameGroup);
   }
 
   // Driver Helmet Group (hidden in Driver View)
@@ -602,9 +692,15 @@ export function createKartVisualRig(
   const helmetScoop = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.03, 0.15), accentMat);
   helmetScoop.position.set(0, 0.132, 0.01);
   driverHeadGroup.add(helmetScoop);
+  const visorMat = new THREE.MeshStandardMaterial({
+    color: '#090d16',
+    roughness: 0.06,
+    metalness: 0.94,
+    envMapIntensity: 1.85,
+  });
   const visor = new THREE.Mesh(
     new THREE.BoxGeometry(0.21, 0.076, 0.12),
-    new THREE.MeshStandardMaterial({ color: '#090d16', roughness: 0.08, metalness: 0.92 })
+    visorMat
   );
   visor.position.set(0, 0.01, -0.09);
   driverHeadGroup.add(visor);
@@ -789,6 +885,27 @@ export function createKartVisualRig(
   const wheelMeshFR = makeTire(config.frontWheelRadiusM, config.frontWheelWidthM, config.hasFrontBrakes, ghost);
   wheelPivotFR.add(wheelMeshFR);
 
+  // Sculpted Front Aero Wheel Fender Cowls (turning with FL/FR steering pivots)
+  if (!ghost) {
+    const fenderGeo = new THREE.CylinderGeometry(
+      config.frontWheelRadiusM + 0.028,
+      config.frontWheelRadiusM + 0.028,
+      config.frontWheelWidthM + 0.025,
+      14,
+      1,
+      false,
+      -Math.PI * 0.22,
+      Math.PI * 0.62
+    );
+    fenderGeo.rotateZ(Math.PI * 0.5);
+    for (const pivot of [wheelPivotFL, wheelPivotFR]) {
+      const cowl = new THREE.Mesh(fenderGeo, secondaryMat);
+      cowl.castShadow = true;
+      pivot.add(cowl);
+    }
+    fenderGeo.dispose();
+  }
+
   const wheelMeshRL = makeTire(config.rearWheelRadiusM, config.rearWheelWidthM, false, ghost);
   wheelMeshRL.position.copy(wheelLocalOffsets[2]);
   bodyOrigin.add(wheelMeshRL);
@@ -818,6 +935,38 @@ export function createKartVisualRig(
     wheelMeshRR,
     driverHeadGroup,
     wheelLocalOffsets,
+    exhaustLocalPos,
+    setDynamicEnvMap(env: THREE.Texture | null) {
+      if (ghost) return;
+      if (primaryMat instanceof THREE.MeshPhysicalMaterial || primaryMat instanceof THREE.MeshStandardMaterial) {
+        if (primaryMat.envMap !== env) {
+          primaryMat.envMap = env;
+          primaryMat.needsUpdate = true;
+        }
+      }
+      if (accentMat instanceof THREE.MeshPhysicalMaterial || accentMat instanceof THREE.MeshStandardMaterial) {
+        if (accentMat.envMap !== env) {
+          accentMat.envMap = env;
+          accentMat.needsUpdate = true;
+        }
+      }
+      if (steelMat.envMap !== env) {
+        steelMat.envMap = env;
+        steelMat.needsUpdate = true;
+      }
+      if (visorMat.envMap !== env) {
+        visorMat.envMap = env;
+        visorMat.needsUpdate = true;
+      }
+    },
+    bindCsm(csm: CSM | null) {
+      if (!csm || ghost) return;
+      setupCsmMaterialSafe(csm, primaryMat);
+      setupCsmMaterialSafe(csm, secondaryMat);
+      setupCsmMaterialSafe(csm, accentMat);
+      setupCsmMaterialSafe(csm, steelMat);
+      setupCsmMaterialSafe(csm, suitMat);
+    },
     setHeadVisible(visible: boolean) {
       driverHeadGroup.visible = visible;
     },
@@ -902,6 +1051,22 @@ export function createKartVisualRig(
         const braking = tel.lonG < -0.25;
         brakeMat.emissiveIntensity = braking ? 3.2 : 1.1;
         brakeGlow.material.opacity = braking ? 0.78 : 0.32;
+      }
+
+      if (flameMat && flameGroup) {
+        if (tel.nitroActive) {
+          flameGroup.visible = true;
+          flameMat.color.set(Math.random() > 0.35 ? '#38bdf8' : '#fb923c');
+          flameMat.opacity = 0.78 + Math.random() * 0.2;
+          flameGroup.scale.set(1.0 + Math.random() * 0.25, 1.0 + Math.random() * 0.25, 1.1 + Math.random() * 0.65);
+        } else if (tel.rpm > cfg.redlineRpm * 0.86 && tel.lonG > 0.1) {
+          flameGroup.visible = true;
+          flameMat.color.set('#f97316');
+          flameMat.opacity = 0.32 + Math.random() * 0.25;
+          flameGroup.scale.set(0.55, 0.55, 0.4 + Math.random() * 0.35);
+        } else {
+          flameGroup.visible = false;
+        }
       }
 
       const rpmFrac = THREE.MathUtils.clamp(tel.rpm / Math.max(1, cfg.redlineRpm), 0, 1.05);

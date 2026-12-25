@@ -42,8 +42,10 @@ import { CvOverlay } from './ui/CvOverlay.js';
 import type { MinimapRacerMarker } from './ui/Minimap.js';
 import { GameNetClient, type NetStats } from './net/clientNet.js';
 import { buildProceduralEnvMap } from './render/envMap.js';
+import { DynamicReflectionProbe } from './render/dynamicReflections.js';
 import { createKartVisualRig, type KartVisualRig } from './render/kartMesh.js';
 import { KartParticleSystem } from './render/particles.js';
+import { CinematicPostPipeline, type HeatEmitterSample } from './render/postFx.js';
 import { buildProvingGround, provingGroundSurfaceQuery } from './render/provingGround.js';
 import { buildTrackScene, type TrackSceneHandle } from './render/trackScene.js';
 import {
@@ -218,6 +220,10 @@ export const App: React.FC = () => {
   const predRef = useRef<PredictionEngine | null>(null);
   const netRef = useRef<GameNetClient>(new GameNetClient());
   const sceneRef = useRef<THREE.Scene | null>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const dynReflectRef = useRef<DynamicReflectionProbe | null>(null);
+  const postFxRef = useRef<CinematicPostPipeline | null>(null);
+  const particlesRef = useRef<KartParticleSystem | null>(null);
   const inputCtrlRef = useRef<InputController | null>(null);
   const rigRef = useRef<KartVisualRig | null>(null);
   const ghostRigRef = useRef<KartVisualRig | null>(null);
@@ -288,9 +294,17 @@ export const App: React.FC = () => {
           trimeshCacheRef.current.set(nextTrackId, mesh);
         }
         kw.addStaticTrimesh(mesh.vertices, mesh.indices, 'asphalt', 0.22, 0.08);
-        const th = buildTrackScene(scene, track, { weather: nextWeather });
+        const th = buildTrackScene(scene, track, {
+          weather: nextWeather,
+          camera: cameraRef.current ?? undefined,
+          csmEnabled: qualityRef.current === 'high',
+        });
         th.setRacingLineVisible(racingLineRef.current);
         trackHandleRef.current = th;
+        particlesRef.current?.setSunDirection(th.sunDir);
+        rigRef.current?.bindCsm(th.csm);
+        for (const ai of aiRacersRef.current) ai.rig.bindCsm(th.csm);
+        for (const [, r] of remoteRigsRef.current) r.rig.bindCsm(th.csm);
       } else {
         kw = new KartWorld(provingGroundSurfaceQuery);
         kw.setWeather(nextWeather);
@@ -353,6 +367,10 @@ export const App: React.FC = () => {
 
       const rig = createKartVisualRig(cfg, liveryIdxRef.current, { raceNumber: '07' });
       rig.setHeadVisible(cameraModeRef.current !== 'driver');
+      rig.bindCsm(trackHandleRef.current?.csm ?? null);
+      if (dynReflectRef.current) {
+        rig.setDynamicEnvMap(dynReflectRef.current.texture);
+      }
       scene.add(rig.root);
       rigRef.current = rig;
       kartIdRef.current = nextKartId;
@@ -400,6 +418,7 @@ export const App: React.FC = () => {
           const aiRig = createKartVisualRig(rCfg, rv.livery, { raceNumber: rv.num });
           aiRig.setHeadVisible(true);
           aiRig.setNameplate(rv.name, '#f97316');
+          aiRig.bindCsm(trackHandleRef.current?.csm ?? null);
           scene.add(aiRig.root);
           const aiTimer = new RaceLapTimer(track);
           aiTimer.update(gp.pos.x, gp.pos.z, 0, undefined, gp.pos.y);
@@ -780,8 +799,26 @@ export const App: React.FC = () => {
       0.04,
       650
     );
+    cameraRef.current = camera;
 
     const particles = new KartParticleSystem(scene);
+    particlesRef.current = particles;
+
+    let dynReflect: DynamicReflectionProbe | null = null;
+    let postFx: CinematicPostPipeline | null = null;
+    try {
+      dynReflect = new DynamicReflectionProbe(isSoftwareWebGL ? 64 : 128);
+      dynReflectRef.current = dynReflect;
+      postFx = new CinematicPostPipeline(
+        host.clientWidth,
+        host.clientHeight,
+        renderer.getPixelRatio()
+      );
+      postFxRef.current = postFx;
+    } catch {
+      dynReflect = null;
+      postFx = null;
+    }
 
     const onResize = () => {
       if (!host) return;
@@ -790,6 +827,8 @@ export const App: React.FC = () => {
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      postFxRef.current?.setSize(w, h, renderer.getPixelRatio());
+      trackHandleRef.current?.csm?.updateFrustums();
     };
     window.addEventListener('resize', onResize);
 
@@ -1163,6 +1202,7 @@ export const App: React.FC = () => {
               });
               newRig.setHeadVisible(true);
               newRig.setNameplate(displayName, markerColor);
+              newRig.bindCsm(trackHandleRef.current?.csm ?? null);
               scene.add(newRig.root);
               const rTimer = new RaceLapTimer(activeTrack);
               rTimer.update(rk.pos.x, rk.pos.z, 0, undefined, rk.pos.y);
@@ -1413,6 +1453,7 @@ export const App: React.FC = () => {
             if (Math.abs(camera.fov - targetFov) > 0.1) {
               camera.fov = targetFov;
               camera.updateProjectionMatrix();
+              trackHandleRef.current?.csm?.updateFrustums();
             }
           } else if (mode === 'chase') {
             const offset = new THREE.Vector3(0, 1.15, 2.75).applyQuaternion(qInterp).add(pInterp);
@@ -1424,6 +1465,7 @@ export const App: React.FC = () => {
             if (Math.abs(camera.fov - 75) > 0.1) {
               camera.fov = 75;
               camera.updateProjectionMatrix();
+              trackHandleRef.current?.csm?.updateFrustums();
             }
           } else {
             orbitAngle += frameDt * 0.45;
@@ -1437,6 +1479,7 @@ export const App: React.FC = () => {
             if (Math.abs(camera.fov - 65) > 0.1) {
               camera.fov = 65;
               camera.updateProjectionMatrix();
+              trackHandleRef.current?.csm?.updateFrustums();
             }
           }
         }
@@ -1446,7 +1489,65 @@ export const App: React.FC = () => {
           renderer.shadowMap.enabled = wantsShadows;
           renderer.shadowMap.needsUpdate = true;
         }
-        renderer.render(scene, camera);
+
+        // Feature 3: Dynamic CubeMap Reflections around player kart
+        if (qualityRef.current === 'high' && dynReflect && rig) {
+          dynReflect.captureIfDue(renderer, scene, pInterp, [rig.root], isSoftwareWebGL ? 18 : 3);
+          rig.setDynamicEnvMap(dynReflect.texture);
+        }
+
+        // Features 8, 9, 10: Cinematic PostFX (Heat Haze + God Rays + Per-Object Motion Blur)
+        const sunDir = trackHandleRef.current?.sunDir ?? new THREE.Vector3(0.55, 0.45, 0.65).normalize();
+        const isHighFx = qualityRef.current === 'high' && postFx !== null;
+        if (isHighFx && postFx) {
+          const heatEmitters: HeatEmitterSample[] = [];
+          if (rig && tel) {
+            const exhaustWorld = rig.exhaustLocalPos.clone().applyQuaternion(qInterp).add(pInterp);
+            const heatPower = tel.nitroActive
+              ? 1.35
+              : tel.rpm > cfg.redlineRpm * 0.72
+                ? 0.52
+                : tel.speedKmh > 5
+                  ? 0.22
+                  : 0.1;
+            heatEmitters.push({ worldPos: exhaustWorld, intensity: heatPower });
+          }
+          // Include closest visible rival ahead so exhaust shimmer appears behind ahead karts too
+          let bestAheadDist = 24;
+          let aheadWorld: THREE.Vector3 | null = null;
+          for (const ai of aiRacersRef.current) {
+            const d = ai.rig.root.position.distanceTo(pInterp);
+            if (d > 1.2 && d < bestAheadDist) {
+              bestAheadDist = d;
+              aheadWorld = ai.rig.exhaustLocalPos.clone().applyQuaternion(ai.rig.root.quaternion).add(ai.rig.root.position);
+            }
+          }
+          for (const [, rem] of remoteRigsRef.current) {
+            const d = rem.rig.root.position.distanceTo(pInterp);
+            if (d > 1.2 && d < bestAheadDist) {
+              bestAheadDist = d;
+              aheadWorld = rem.rig.exhaustLocalPos.clone().applyQuaternion(rem.rig.root.quaternion).add(rem.rig.root.position);
+            }
+          }
+          if (aheadWorld) {
+            heatEmitters.push({ worldPos: aheadWorld, intensity: 0.65 });
+          }
+
+          postFx.render({
+            renderer,
+            scene,
+            camera,
+            heroRoot: rig?.root ?? null,
+            sunDir,
+            speedKmh: tel?.speedKmh ?? 0,
+            timeSec: now * 0.001,
+            dryWeather: weatherRef.current === 'dry',
+            indoor: trackIdRef.current === 'neon-warehouse',
+            heatEmitters,
+          });
+        } else {
+          renderer.render(scene, camera);
+        }
 
         frameCount += 1;
         wallFpsAccum += Math.max(0.001, rawDt);
@@ -1526,6 +1627,8 @@ export const App: React.FC = () => {
       netInst.disconnect();
       cvInst.stop();
       audioInst.dispose();
+      dynReflectRef.current?.dispose();
+      postFxRef.current?.dispose();
       renderer.dispose();
       if (renderer.domElement.parentNode === host) {
         host.removeChild(renderer.domElement);
